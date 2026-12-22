@@ -8,15 +8,19 @@ overview 카메라로 큐브를 찾아 OMX 로봇 팔을 그 위로 옮기는 �
 | `./detect.py` | 큐브와 그릇 좌표 출력, `out/detect.png` 저장 | 안 움직임 |
 | `./goto.py --watch` | 관절 각도와 좌표를 계속 표시 | 읽기만 |
 | `./goto.py --release` | 토크 풀기 (팔을 받치고) | 처짐 |
-| `./sim.py` | 브라우저에서 시뮬 팔과 그리퍼를 직접 조종하고, 카메라와 장면을 정해 `sim.yaml`에 저장 (화면은 `sim.html`) | 필요 없음 |
+| `./sim.py` | 브라우저에서 시뮬 팔과 그리퍼를 직접 조종하고, 카메라와 장면을 정해 `sim.yaml`에, 블럭에 대한 시작 자세를 `config.yaml`에 저장 (화면은 `sim.html`) | 필요 없음 |
 | `./gen.py -n 5 --video ~/a.mp4` | `sim.yaml` 설정으로 시뮬 집기 시연을 만들어 `data/`에 저장 | 필요 없음 |
+| `./collect.py ~/air-final-dataset -n 500` | 시뮬 집기 시연을 모아 LeRobot 데이터셋으로 저장 | 필요 없음 |
+| `./train.py ~/air-final-dataset --out models/grasp_wrist` | grasp 모델 학습 (실시간 그래프: http://127.0.0.1:8766) | 필요 없음 |
+| `./evaluate.py models/grasp_w1` | 시뮬에서 집기 성공률 측정 | 필요 없음 |
 | `./goto.py --sim` | MuJoCo 창에서 실행 | 필요 없음 |
-| `./goto.py` | 실물 이동. `block` = 큐브 윗면 6 cm 위로, `grasp` = 학습된 모델로 집기, `bowl` = 그릇 테두리 8 cm 위로 | 움직임 |
+| `./goto.py` | 실물 이동. `block` = 큐브 윗면 9 cm 위, 3 cm 앞으로, `grasp` = 학습된 모델로 집기, `bowl` = 그릇 테두리 8 cm 위로 | 움직임 |
 
 - `config.yaml`: 카메라, 보정 결과, 로봇, 속도, 안전 간격, 큐브. `marker.yaml`: 마커 위치
 - 좌표: 원점 = 베이스 중심의 테이블 윗면, +x 로봇 정면, +y 로봇 왼쪽, +z 위
 - 설치: `./setup.sh` (PC와 Jetson 공용)
-- `policy.py`: grasp 모델 실행. `models/grasp_v3/`: LeRobot ACT 체크포인트 (시뮬 데이터로만 학습, 약 200 MB)
+- `policy.py`: grasp 모델 실행. `models/grasp_w1/`: LeRobot ACT 체크포인트 (손목 카메라만 사용, 시뮬 데이터로만 학습, 약 200 MB). `models/grasp_v3/`는 이전 모델 (지금 코드에서는 안 씀)
+- 학습: `collect.py` (시뮬 데이터 만들기) -> `train.py` (학습, 그래프는 `watch.py`) -> `evaluate.py` (시뮬 성공률)
 - `grasp`를 실행하면 모델이 본 화면이 `out/grasp_first.png`, `out/grasp.mp4`에 남음
 - `robot/model/`: ROBOTIS open_manipulator의 OMX 모델 (LICENSE.ROBOTIS)
 
@@ -48,5 +52,5 @@ git clone https://github.com/jaehaha/air-tmp.git && cd air-tmp
 - 포트 권한 오류: `sudo usermod -aG dialout,video $USER` 후 다시 로그인
 
 ## 현재 한계
-- `grasp` 모델은 시뮬 카메라로만 학습해 **실물에서는 집지 못할 가능성이 큼** (실제 손목 카메라 각도의 시뮬에서 66회 중 0회 성공)
+- `grasp` 모델은 시뮬 데이터로만 학습함 (시뮬 성공률 78%, 300회). 실물에서는 블럭까지 다가가지만 쥐다가 놓친 기록이 있음
 - 충돌 검사는 테이블, 로봇 자신, 찾은 그릇만 앎. 카메라 거치대와 전선은 모름

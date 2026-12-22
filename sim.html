@@ -22,12 +22,12 @@ button:hover{background:#383e45}button.on{background:#2f6fd0;border-color:#5b9cf
 <div class="two"><figure><figcaption><b>손목 카메라</b><span id="sw"></span></figcaption><img id="wrist" alt="손목 카메라 화면"></figure>
 <figure><figcaption><b>둘러보기</b><span class="dim">끌기 = 회전, 휠 = 확대</span></figcaption><img id="view" alt="장면 전체" draggable="false"></figure></div>
 <div class="two"><figure><figcaption><b>전역 카메라</b><span id="so"></span></figcaption><img id="overview" alt="전역 카메라 화면"></figure>
-<div><b>수직으로 내려갈 때의 손목 화면</b> <span class="dim">블럭 윗면에서 TCP까지의 높이</span><div id="strip"></div></div></div>
+<div><b>내려가는 동안의 손목 화면</b> <span class="dim">블럭 윗면에서 TCP까지의 높이</span><div id="strip"></div></div></div>
 </main><aside id="ctl"></aside>
-<div id="bar"><button id="save">저장</button><span id="msg" class="dim">카메라와 장면을 sim.yaml에 저장해요</span></div>
+<div id="bar"><button id="save">저장</button><span id="msg" class="dim">카메라, 장면, 블럭에 대한 지금 팔 자세를 저장해요</span></div>
 <script>
 const D=__DATA__,P=D.presets,$=i=>document.getElementById(i),el=(t,c,h)=>{const e=document.createElement(t);if(c)e.className=c;if(h)e.innerHTML=h;return e};
-const S={scene:{x:200,y:0,yaw:0,tilt:45,height:60},overview:{...P.real.overview},wrist:{...P.real.wrist},env:{...D.env},view:{dist:.9,az:140,el:-25},speed:50};
+const S={scene:{x:200,y:0,yaw:0,...D.start},overview:{...P.real.overview},wrist:{...P.real.wrist},env:{...D.env},view:{dist:.9,az:140,el:-25},speed:50};
 if(P.saved)for(const g of["overview","wrist","env"])if(P.saved[g])Object.assign(S[g],P.saved[g]);
 const live={q:[0,0,0,0,0],grip:50},held=new Set(),sync={};let sendQ=null,sendG=null,touch=true,running=false,dirty=false,dragJ=false,closed=false,resets=null;
 
@@ -46,7 +46,7 @@ const pct=(v,t)=>`<span class="${v>=90?"ok":v>=40?"mid":"bad"}">블럭 ${v}% 보
 function show(r){for(const k of["overview","wrist"])$(k).src=r[k].img;$("view").src=r.view;
  $("so").innerHTML=pct(r.overview.seen);$("sw").innerHTML=pct(r.wrist.seen);
  const a=r.arm;live.q=a.q;live.grip=a.grip;if(!dragJ)sync.arm();
- $("state").innerHTML=`<span>TCP <b>${a.tcp.join(", ")}</b> mm</span><span>기울기 <b>${a.tilt}°</b></span><span>그리퍼 <b>${a.grip}%</b></span>`+(a.held?`<span class="ok">블럭을 들고 있어요 (${a.lift} mm)</span>`:"")+(a.note?`<span class="bad">${a.note}</span>`:"");
+ $("state").innerHTML=(a.rel?`<span>블럭 기준: 앞 <b>${a.rel.ahead}</b>, 왼쪽 <b>${a.rel.side}</b>, 위 <b>${a.rel.height}</b> mm</span>`:"")+`<span>TCP <b>${a.tcp.join(", ")}</b> mm</span><span>기울기 <b>${a.tilt}°</b></span><span>그리퍼 <b>${a.grip}%</b></span>`+(a.held?`<span class="ok">블럭을 들고 있어요 (${a.lift} mm)</span>`:"")+(a.note?`<span class="bad">${a.note}</span>`:"");
  if(r.strip)$("strip").innerHTML=r.strip.map(x=>`<figure><figcaption><span>${x.h==-12?"집는 순간":x.h/10+" cm"}</span>${x.img?pct(x.seen):'<span class="bad">안 닿음</span>'}</figcaption>${x.img?`<img src="${x.img}" alt="">`:""}</figure>`).join("")}
 
 // ---- 조절판
@@ -73,7 +73,7 @@ g.addEventListener("pointerdown",()=>dragJ=true);addEventListener("pointerup",()
 
 const change=()=>{touch=true;dirty=true;$("msg").textContent="저장하지 않은 변경이 있어요";run()};
 g=group("블럭과 시작 자세",true);pre=el("div","pre");g.append(pre);btn(pre,"블럭 무작위로 놓기 (N)",()=>{resets="/random";run()});
-{const f=[["tilt","그리퍼 기울기 (°)",0,60,1],["height","블럭 위 높이",0,150,1],["x","블럭 x (mm)",80,350,1],["y","블럭 y (mm)",-250,250,1],["yaw","블럭 회전 (°)",-45,45,1]].map(([k,l,a,b,s])=>row(g,l,a,b,s,()=>S.scene[k],v=>{S.scene[k]=v;resets="/reset";run()}));sync.scene=()=>f.forEach(x=>x());sync.scene()}
+{const f=[["tilt","그리퍼 기울기 (°)",0,60,1],["height","블럭 위 높이",0,200,1],["ahead","블럭보다 앞 (mm)",-100,100,1],["side","왼쪽으로 (mm)",-100,100,1],["roll","손목 회전 (°)",-150,150,1],["x","블럭 x (mm)",80,350,1],["y","블럭 y (mm)",-250,250,1],["yaw","블럭 회전 (°)",-45,45,1]].map(([k,l,a,b,s])=>row(g,l,a,b,s,()=>S.scene[k],v=>{S.scene[k]=v;resets="/reset";run()}));sync.scene=()=>f.forEach(x=>x());sync.scene()}
 const names={real:"지금 실물",train:"기존 학습",saved:"저장한 값"};
 const rest=t=>[["pitch",t[0],-180,180,.5],["yaw",t[1],-90,90,.5],["roll","화면 회전 (°)",-180,180,.5],["fov","세로 화각 (°)",15,120,.5]];
 for(const [c,title,rows,open] of [["wrist","손목 카메라",[["x","TCP에서 뒤로",-50,200,1],["z","손가락에서 띄움",-50,200,1],["y","좌우 (mm)",-100,100,1],...rest(["손가락과의 각도","좌우 각도 (°)"])],true],
@@ -92,7 +92,7 @@ addEventListener("keydown",e=>{if(e.ctrlKey||e.metaKey||e.altKey||["number","col
 addEventListener("keyup",e=>{if(KEY[e.code])hold(KEY[e.code],0)});addEventListener("blur",()=>[...held].forEach(k=>hold(k,0)));
 const v=$("view");v.onpointerdown=e=>{v.setPointerCapture(e.pointerId);v.onpointermove=m=>{S.view.az-=m.movementX*.4;S.view.el=Math.max(-89,Math.min(20,S.view.el-m.movementY*.4));run()}};v.onpointerup=()=>v.onpointermove=null;
 v.addEventListener("wheel",e=>{e.preventDefault();S.view.dist=Math.max(.3,Math.min(4,S.view.dist*(e.deltaY>0?1.1:.9)));run()},{passive:false});
-$("save").onclick=async()=>{$("save").blur();try{const r=await post("/save",body());P.saved=JSON.parse(JSON.stringify(S));document.querySelectorAll('[data-p=saved]').forEach(b=>b.disabled=false);dirty=false;$("msg").textContent=r.saved_at.slice(11)+" 저장했어요: sim.yaml"}catch(e){$("msg").textContent="저장 실패: "+e.message}};
+$("save").onclick=async()=>{$("save").blur();try{const r=await post("/save",body());P.saved=JSON.parse(JSON.stringify(S));document.querySelectorAll('[data-p=saved]').forEach(b=>b.disabled=false);dirty=false;$("msg").textContent=r.saved_at.slice(11)+" 저장. "+r.note;if(r.start){Object.assign(S.scene,r.start);sync.scene();touch=true;run()}}catch(e){$("msg").textContent="저장 실패: "+e.message}};
 addEventListener("beforeunload",e=>{if(dirty)e.preventDefault()});
 resets="/random";run();
 </script></html>

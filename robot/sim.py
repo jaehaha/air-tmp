@@ -3,17 +3,21 @@ import os
 import threading
 import time
 
+import cv2
 import mujoco
 import numpy as np
+import yaml
 
 from detect import Bowl, Cube
 
-from .config import MODEL
+from .config import MODEL, ROOT
 
 SUBSTEPS = 17
+MARKER = 0.058                          # 베이스에 붙인 마커 중심 x (marker.yaml)
 
 
-def build_model(cfg):
+def build_model(cfg, extra=None):
+    """extra: 장면에 물체를 더 넣는 함수 (MjSpec을 받음)."""
     s = mujoco.MjSpec.from_file(str(MODEL / "omx_f.xml"))
     s.option.timestep = 1 / (cfg["motion"]["hz"] * SUBSTEPS)
     for g in list(s.geoms):
@@ -31,6 +35,8 @@ def build_model(cfg):
             if g.contype:
                 g.friction, g.condim = [1.5, 0.02, 0.001], 4
     scene(s, cfg["cube"]["size"], cfg["bowl"])
+    if extra:
+        extra(s)
     return s.compile()
 
 
@@ -69,30 +75,49 @@ def scene(s, size, bowl):
     look_at(s.body("link5").add_camera(name="wrist", pos=[0.045, 0, 0.072], fovy=85), [0.045, 0, 0.072], [0.13, 0, -0.005], [1, 0, 0])
 
 
-class SimCameras:
-    """policy.RealCameras와 같은 사용법. 카메라 위치는 모델을 학습한 시뮬과 같음."""
-    flip = False
+def props(s):
+    """실물에만 있던 것: 반투명 손가락 끝, 베이스의 ArUco 마커 (보이기만 하고 부딪히지 않음)."""
+    look, box = dict(contype=0, conaffinity=0, mass=0), mujoco.mjtGeom.mjGEOM_BOX
+    for name, k in (("link6", 1), ("link7", -1)):
+        a = -k * np.deg2rad(24)
+        s.body(name).add_geom(name=f"tip_{name}", type=mujoco.mjtGeom.mjGEOM_ELLIPSOID, size=[0.018, 0.0065, 0.0125], pos=[0.052, -0.002 * k, 0],
+                              quat=[np.cos(a / 2), 0, 0, np.sin(a / 2)], rgba=[0.85, 0.88, 0.9, 0.6], **look)
+    w, cell = s.worldbody, 0.05 / 6
+    w.add_geom(name="mark_plate", type=box, size=[0.035, 0.035, 0.0015], pos=[MARKER, 0, 0.0015], rgba=[0.95, 0.95, 0.95, 1], **look)
+    w.add_geom(name="mark_black", type=box, size=[0.025, 0.025, 0.0001], pos=[MARKER, 0, 0.0031], rgba=[0.03, 0.03, 0.03, 1], **look)
+    bits = cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), 0, 6)
+    for r, c in np.argwhere(bits > 0):
+        w.add_geom(name=f"mark_{r}{c}", type=box, size=[cell / 2, cell / 2, 0.0001], pos=[MARKER + 0.025 - (r + 0.5) * cell, 0.025 - (c + 0.5) * cell, 0.0033],
+                   rgba=[0.95, 0.95, 0.95, 1], **look)
 
-    def __init__(self, sim, kin):
+
+def real_look(m):
+    """grasp 모델의 학습 데이터(collect.py)처럼: 흰 테이블, 그림자 없음."""
+    m.geom_rgba[m.geom("table").id, :3], m.light_castshadow[:] = 0.88, 0
+
+
+class SimCamera:
+    """policy.WristCamera와 같은 사용법. 카메라는 sim.yaml에 저장한 것 (없으면 config.yaml의 wrist)."""
+
+    def __init__(self, sim, kin, cfg):
         self.sim, self.r, m, d = sim, mujoco.Renderer(sim.m, 480, 640), sim.m, mujoco.MjData(sim.m)
+        saved = ROOT / "sim.yaml"
+        w = yaml.safe_load(saved.read_text())["wrist"] if saved.exists() else cfg["wrist"]
+        fx, fy, cx, cy = w["K"]
+        self.K, self.T_tcp_cam = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1.0]]), np.array(w["T_tcp_cam"], float)
+        d.qpos[sim.qadr] = cfg["robot"]["home"]
         mujoco.mj_forward(m, d)
-        cv = np.diag([1.0, -1, -1])                          # MuJoCo 카메라 축 -> OpenCV
-        self.K = {k: np.array([[f, 0, 320], [0, f, 240], [0, 0, 1.0]]) for k in ("overview", "wrist")
-                  for f in [240 / np.tan(np.deg2rad(m.camera(k).fovy[0]) / 2)]}
-        def pose(k):
-            T = np.eye(4)
-            T[:3, :3], T[:3, 3] = d.camera(k).xmat.reshape(3, 3) @ cv, d.camera(k).xpos
-            return T
-        self.T_ov, T_tcp = np.linalg.inv(pose("overview")), np.eye(4)
-        T_tcp[:3, 3], T_tcp[:3, :3] = kin.fk(d.qpos[sim.qadr])
-        self.T_tcp_cam = np.linalg.inv(T_tcp) @ pose("wrist")
+        T_l5, T_tcp, b, c, quat = np.eye(4), np.eye(4), d.body("link5"), m.camera("wrist"), np.zeros(4)
+        T_l5[:3, :3], T_l5[:3, 3] = b.xmat.reshape(3, 3), b.xpos
+        T_tcp[:3, 3], T_tcp[:3, :3] = kin.fk(cfg["robot"]["home"])
+        T = np.linalg.inv(T_l5) @ T_tcp @ self.T_tcp_cam
+        mujoco.mju_mat2Quat(quat, (T[:3, :3] @ np.diag([1.0, -1, -1])).ravel())             # OpenCV -> MuJoCo 카메라 축
+        c.pos[:], c.quat[:], c.fovy[:] = T[:3, 3], quat, np.rad2deg(2 * np.arctan(240 / fy))
+        mujoco.mj_forward(m, sim.d)
 
     def get(self):
-        out = {}
-        for k in ("overview", "wrist"):
-            self.r.update_scene(self.sim.d, camera=k)
-            out[k] = self.r.render()[..., ::-1].copy()
-        return out
+        self.r.update_scene(self.sim.d, camera="wrist")
+        return self.r.render()[..., ::-1].copy()
 
     def close(self):
         self.r.close()
@@ -102,7 +127,8 @@ class SimMotors:
     realtime = False                        # 스텝마다 물리를 직접 진행
 
     def __init__(self, cfg):
-        self.cfg, self.m = cfg, build_model(cfg)
+        self.cfg, self.m = cfg, build_model(cfg, props)
+        real_look(self.m)
         self.d = mujoco.MjData(self.m)
         self.qadr = [self.m.joint(f"joint{i + 1}").qposadr[0] for i in range(5)]
         self.gadr = [self.m.joint(f"gripper_joint_{i}").qposadr[0] for i in (1, 2)]

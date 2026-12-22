@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 echo "== 1. 모델 파일 합치기"
-m=models/grasp_v3
+m=models/grasp_w1
 if ! (cd $m && sha256sum -c --status model.sha256 2>/dev/null); then
     cat $m/parts/model.safetensors.* > $m/model.safetensors.tmp
     mv $m/model.safetensors.tmp $m/model.safetensors
@@ -40,10 +40,10 @@ import numpy as np
 import policy
 from robot import config
 a = policy.Act(config.load()["policy"]["path"])
-obs = {**{k: np.zeros((*a.hw, 3), np.uint8) for k in policy.IMAGES}, "observation.state": np.zeros(6)}
+img = np.zeros((480, 640, 3), np.uint8)
 t = time.time()
 for _ in range(5):
-    a.chunk(obs)
+    a.chunk(img, np.zeros(6))
 print(f"torch {a.torch.__version__}, 모델 실행 장치: {a.dev}, 추론 1회 {(time.time() - t) / 5 * 1000:.0f} ms")
 P
 for g in dialout video; do

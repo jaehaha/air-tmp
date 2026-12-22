@@ -2,14 +2,14 @@
 "exec" "$(dirname $0)/.venv/bin/python" "$0" "$@"
 __doc__ = """베이스 기준 좌표를 입력하면 충돌 없는 경로를 계획해 팔(TCP)을 그 위치로 옮깁니다.
 
-    ./goto.py                 실물 로봇. 이동할 때마다 계획을 보여주고 y를 눌러야 움직임
-    ./goto.py --sim           MuJoCo 창에서 실행 (로봇 불필요, 확인 없이 바로 움직임)
+    ./goto.py                 실물 로봇. 명령을 입력하면 확인 없이 바로 움직임 (켤 때 좌표와 토크만 y로 확인)
+    ./goto.py --sim           MuJoCo 창에서 실행 (로봇 불필요)
     ./goto.py --release       실물의 토크 풀기 (팔이 처지니 손으로 받칠 것)
     ./goto.py --watch         실물의 관절 각도와 좌표를 계속 표시 (읽기 전용, 팔을 손으로 움직이며 확인)
 
 입력:  x y z          목표 [mm], 예: 180 0 100
        x y z yaw      그리퍼가 벌어지는 방향까지 지정 [deg] (0 = x축, 90 = y축)
-       block          카메라로 블럭을 찾아 그 위(윗면 + 6 cm)로 이동. 손끝을 앞쪽으로 45도 기울임. block 2 = 두 번째 블럭
+       block          카메라로 블럭을 찾아 그 위(윗면 + 9 cm, 3 cm 앞)로 이동. 손끝을 앞쪽으로 45도 기울임. block 2 = 두 번째 블럭
                       (손목 회전 모터는 home의 각도 그대로: 블럭 면에 맞춰 돌리지 않음)
        grasp          학습된 모델로 블럭을 집음. 블럭 위가 아니면 먼저 block을 실행. grasp 2 = 두 번째 블럭
        bowl           그릇을 찾아 테두리 중심의 8 cm 위로 이동 (그리퍼 각도는 자유, 그리퍼는 그대로 쥔 채)
@@ -38,8 +38,8 @@ import policy
 from robot import config
 from robot.arm import Arm, describe
 from robot.omx import MotorError, OmxMotors
-from robot.planner import PlanError
-from robot.sim import SimCameras, SimMotors
+from robot.planner import PlanError, start_point
+from robot.sim import SimCamera, SimMotors
 
 GRIP_OPEN, GRIP_CLOSED = 0.5, 0.0        # 0.5 = 손끝 간격 약 6 cm
 
@@ -72,14 +72,11 @@ def start_real(arm):
     return True
 
 
-def go(arm, target, yaw, confirm, tilts=None, roll=None):
-    segs, clear = arm.planner.plan(arm.start(), target, yaw, arm.grip, tilts, roll)
+def go(arm, target, yaw, tilts=None, roll=None, speed=None):
+    segs, clear = arm.planner.plan(arm.start(), target, yaw, arm.grip, tilts, roll, speed)
     tilt = np.rad2deg(arm.kin.tilt(segs[-1][1][-1]))
     print(f"계획: {' -> '.join(n for n, _ in segs)}, {sum(len(q) for _, q in segs) * arm.dt:.1f}초, "
           f"테이블과 최소 간격 {clear * 1000:.0f} mm, 그리퍼 기울기 {tilt:.0f}°")
-    if confirm and not yes("주변에 물건과 손이 없으면"):
-        print("취소했어요")
-        return False
     why = arm.run(segs)
     print(describe(arm.kin, arm.joints()))
     if why:
@@ -119,14 +116,14 @@ def find_block(arm, k):
     return c
 
 
-def go_bowl(arm, confirm):
+def go_bowl(arm):
     """그릇 테두리 중심의 위로 이동. 그리퍼 각도는 자유: 관절을 가장 적게 움직이는 기울기부터 시도."""
     _, bowl = look(arm)
     if not bowl:
         if arm.bowl is None:
             raise PlanError("그릇을 찾지 못했어요. 팔이 가리고 있으면 home으로 비킨 뒤 다시 하세요")
         bowl = arm.bowl
-        print("[주의] 지금은 그릇이 안 보여 마지막으로 찾은 위치를 써요. 그릇을 옮겼다면 취소하세요")
+        print("[주의] 지금은 그릇이 안 보여 마지막으로 찾은 위치를 써요. 그릇을 옮겼다면 Ctrl-C로 멈추세요")
     bc, q = arm.cfg["bowl"], arm.start()
     target = np.array([bowl.x, bowl.y, bc["height"] + bc["above"]])
     print(f"그릇 위로: ({', '.join(f'{v * 1000:.0f}' for v in target)}) mm")
@@ -137,68 +134,66 @@ def go_bowl(arm, confirm):
             turn[deg] = np.abs(r.q - q).max()
     if not turn:
         raise PlanError("그릇이 너무 멀거나 가까워 닿을 수 없어요. 그릇을 옮기세요")
-    go(arm, target, None, confirm, sorted(turn, key=turn.get))
+    go(arm, target, None, sorted(turn, key=turn.get))
 
 
-def go_above(arm, c, confirm, tilt):
+def go_above(arm, c, tilt):
     """블럭 위로 이동. 손끝을 tilt [deg]만큼 바깥쪽으로 기울임 (안 닿으면 5도씩 세움).
 
     손목 회전 관절(그리퍼 바로 앞 모터)은 블럭 면에 맞춰 돌리지 않고 home의 각도로 둠: grasp 데이터의 시작 자세를
     늘 같게 하려는 것. 도착하면 arm.cube에 블럭을 기억."""
     arm.cube, cube = None, arm.cfg["cube"]
-    target = np.array([c.x, c.y, cube["size"] + cube["above"]])
+    target = start_point(c.x, c.y, cube["size"], cube["above"], cube["ahead"], cube["side"])
     print(f"블럭 위로: ({', '.join(f'{v * 1000:.0f}' for v in target)}) mm")
-    if go(arm, target, None, confirm, range(tilt, -1, -5), arm.r["home"][4]):
+    if go(arm, target, None, range(tilt, -1, -5), arm.r["home"][4] + np.deg2rad(cube["roll_deg"]), arm.mo["block_speed"]):
         arm.cube = c
 
 
 def load_model(arm):
     print("grasp 모델을 불러오는 중...", flush=True)
     t = time.time()
-    arm.act = policy.Act(arm.cfg["policy"]["path"])
+    arm.act = policy.Act(arm.cfg["policy"]["path"], arm.cfg["policy"]["n_action"])
     print(f"모델 준비 완료 ({arm.act.dev}, {time.time() - t:.1f}초)")
 
 
-def grasp(arm, k, confirm):
+def grasp(arm, k):
     """블럭 위에서 학습된 모델을 실행해 집음. 이미 블럭 위면 그 자세 그대로, 아니면 block과 같은 자세로 간 뒤 시작."""
     pc, cc = arm.cfg["policy"], arm.cfg["cube"]
-    near = arm.cube and np.linalg.norm(arm.tcp() - [arm.cube.x, arm.cube.y, cc["size"] + cc["above"]]) < 0.04       # 처짐까지 허용
+    near = arm.cube and np.linalg.norm(arm.tcp() - start_point(arm.cube.x, arm.cube.y, cc["size"], cc["above"], cc["ahead"], cc["side"])) < 0.04       # 처짐까지 허용
     if k or not near:
-        go_above(arm, find_block(arm, k or 1), confirm, int(cc["tilt_deg"]))
+        go_above(arm, find_block(arm, k or 1), int(cc["tilt_deg"]))
         if arm.cube is None:
             return
     c = arm.cube
     r, tilt = np.hypot(c.x, c.y), np.rad2deg(arm.kin.tilt(arm.start()))
     if not pc["radius"][0] <= r <= pc["radius"][1]:
         print(f"[주의] 블럭 거리 {r * 100:.1f} cm는 모델이 학습한 범위({pc['radius'][0] * 100:.1f}~{pc['radius'][1] * 100:.1f} cm) 밖이에요")
-    if abs(tilt) > 10:
-        print(f"[주의] 그리퍼가 {tilt:.0f}° 기울어 있어요. 모델은 수직에서 시작하는 것만 학습했어요")
+    if abs(tilt - cc["tilt_deg"]) > 6:
+        print(f"[주의] 그리퍼 기울기가 {tilt:.0f}°예요. 모델은 {cc['tilt_deg']}° 근처에서 시작하는 것만 학습했어요")
     if abs(arm.grip - GRIP_OPEN) > 0.02:
         set_grip(arm, GRIP_OPEN)
-    cams = log = None
+    cam = log = None
     try:
         if arm.act is None:
             load_model(arm)
-        cams = SimCameras(arm.motors, arm.kin) if isinstance(arm.motors, SimMotors) else policy.RealCameras(arm.cfg)
-        obs = policy.Observer(cams, arm.kin, arm.act.hw, c, cc["size"])
+        cam = SimCamera(arm.motors, arm.kin, arm.cfg) if isinstance(arm.motors, SimMotors) else policy.WristCamera(arm.cfg)
         out = calib.HERE / "out"
         out.mkdir(exist_ok=True)
-        log = cv2.VideoWriter(str(out / "grasp.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), arm.mo["hz"] / 3, (2 * arm.act.hw[1], arm.act.hw[0]))
-        ctl = policy.Grasp(arm.act, obs, arm, pc, log)
-        plan = ctl.first(*arm.state())
-        cv2.imwrite(str(out / "grasp_first.png"), obs.picture())
-        p = np.array([arm.kin.fk(a[:5])[0] for a in plan])
-        low = p[p[:, 2].argmin()]
-        miss = np.hypot(low[0] - c.x, low[1] - c.y)
-        print(f"모델의 첫 예측 ({len(plan) * arm.dt:.0f}초): 높이 {low[2] * 1000:.0f} mm까지 내려가고, 그때 블럭 중심에서 옆으로 {miss * 1000:.0f} mm")
-        if miss > 0.035 or low[2] > 0.05:
-            print("[주의] 블럭 쪽으로 제대로 내려가지 않는 예측이에요. 카메라 화면이 학습 때와 달라 모델이 헷갈린 것일 수 있어요")
-        if not obs.last["observation.images.wrist_mask"].any():
+        log = cv2.VideoWriter(str(out / "grasp.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), arm.mo["hz"] / 3, arm.act.hw[::-1])
+        ctl = policy.Grasp(arm.act, cam, arm, pc, log)
+        plan = ctl.predict(*arm.state())
+        cv2.imwrite(str(out / "grasp_first.png"), ctl.picture())
+        gap = [np.linalg.norm(p - [c.x, c.y, cc["size"] / 2]) for p in (arm.tcp(), arm.kin.fk(plan[-1][:5])[0])]
+        print(f"모델의 첫 예측 ({len(plan) / pc['hz']:.0f}초): 블럭까지의 거리가 {gap[0] * 1000:.0f} mm에서 {gap[1] * 1000:.0f} mm로 바뀜")
+        if gap[1] > gap[0] * 0.85:
+            print("[주의] 블럭 쪽으로 제대로 다가가지 않는 예측이에요. 카메라 화면이 학습 때와 달라 모델이 헷갈린 것일 수 있어요")
+        pos, R = arm.kin.fk(arm.joints())
+        v = np.linalg.inv(cam.T_tcp_cam) @ np.append(R.T @ ([c.x, c.y, cc["size"] / 2] - pos), 1)             # 카메라에서 본 블럭 중심
+        u = cam.K @ v[:3] / v[2]
+        if v[2] <= 0 or not (0 <= u[0] < 640 and 0 <= u[1] < 480):
             print("[주의] 지금 위치에서는 블럭이 손목 카메라 화면 밖이에요")
         print(f"모델이 보는 화면: {out / 'grasp_first.png'}")
-        if confirm and not yes("모델이 팔을 직접 움직여요. Ctrl-C로 멈출 수 있게 준비하고"):
-            print("취소했어요")
-            return
+        print("모델이 팔을 직접 움직여요 (Ctrl-C = 정지)", flush=True)
         arm.cube = None
         try:
             why = arm.servo(ctl, pc["timeout_s"], np.array([c.x, c.y]), pc["max_offset"])
@@ -213,8 +208,8 @@ def grasp(arm, k, confirm):
     finally:
         if log is not None:
             log.release()
-        if cams is not None:
-            cams.close()
+        if cam is not None:
+            cam.close()
 
 
 def release(arm):
@@ -247,7 +242,7 @@ def set_grip(arm, g):
         print(f"[정지] {why}")
 
 
-def command(arm, line, cube, confirm):
+def command(arm, line, cube):
     """한 줄 실행. False = 종료."""
     w = line.replace(",", " ").lower().split()
     if w and w[0] in ("q", "quit", "exit"):
@@ -255,21 +250,21 @@ def command(arm, line, cube, confirm):
     if w == ["where"]:
         print(describe(arm.kin, arm.joints()))
     elif w and w[0] == "grasp" and (len(w) == 1 or (len(w) == 2 and w[1].isdigit() and int(w[1]) > 0)):
-        grasp(arm, int(w[1]) if len(w) == 2 else 0, confirm)
+        grasp(arm, int(w[1]) if len(w) == 2 else 0)
     elif w == ["bowl"]:
-        go_bowl(arm, confirm)
+        go_bowl(arm)
     elif w == ["release"]:
-        if not confirm:
+        if isinstance(arm.motors, SimMotors):
             raise PlanError("release는 실물에서만 써요")
         return not release(arm)
     elif w == ["home"]:
-        go(arm, None, None, confirm)
+        go(arm, None, None)
     elif w == ["open"]:
         set_grip(arm, GRIP_OPEN)
     elif w == ["close"]:
         set_grip(arm, GRIP_CLOSED)
     elif w and w[0] == "block" and (len(w) == 1 or (len(w) == 2 and w[1].isdigit() and int(w[1]) > 0)):
-        go_above(arm, find_block(arm, int(w[1]) if len(w) == 2 else 1), confirm, int(cube["tilt_deg"]))
+        go_above(arm, find_block(arm, int(w[1]) if len(w) == 2 else 1), int(cube["tilt_deg"]))
     elif w:
         try:
             v = [float(s) for s in w]
@@ -277,7 +272,7 @@ def command(arm, line, cube, confirm):
             v = []
         if len(v) not in (3, 4) or not np.isfinite(v).all():
             raise PlanError("입력 형식: x y z [yaw] (mm, deg) 또는 block / grasp / bowl / home / open / close / where / release / q")
-        go(arm, np.array(v[:3]) / 1000, np.deg2rad(v[3]) if len(v) == 4 else None, confirm)
+        go(arm, np.array(v[:3]) / 1000, np.deg2rad(v[3]) if len(v) == 4 else None)
     return True
 
 
@@ -319,7 +314,7 @@ def main():
             x, y, z = arm.tcp() * 1000
             try:
                 if not command(arm, input(f"\n[현재 {x:.0f} {y:.0f} {z:.0f}] 좌표 x y z [yaw] mm "
-                                          "(block/grasp/bowl/home/open/close/where/release/q) > "), cfg["cube"], confirm=not a.sim):
+                                          "(block/grasp/bowl/home/open/close/where/release/q) > "), cfg["cube"]):
                     break
             except PlanError as e:
                 print(f"[안 움직임] {e}")

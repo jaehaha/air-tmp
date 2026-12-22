@@ -3,6 +3,10 @@ __pycache__/
 out/
 *.bak.*
 # 100 MB 제한 때문에 parts/로 나눠 올림. setup.sh가 합침
-models/grasp_v3/model.safetensors
-models/grasp_v3/model.safetensors.tmp
+models/*/model.safetensors
+models/*/model.safetensors.tmp
 data/
+# train.py가 만드는 모델
+models/grasp_wrist*/
+# 다른 서버에서 학습한 모델 (올리지 않음)
+models/final_model/

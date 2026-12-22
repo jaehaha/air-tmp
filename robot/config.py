@@ -26,7 +26,7 @@ def load(path=CONFIG) -> dict:
         raise ConfigError("robot.joint_min은 joint_max보다 작아야 해요")
     if r["gripper_open_pct"] == r["gripper_closed_pct"]:
         raise ConfigError("robot.gripper_open_pct와 gripper_closed_pct가 같아요")
-    for k in ("hz", "joint_speed", "line_speed", "max_joint_vel", "max_gripper_rate", "track_err"):
+    for k in ("hz", "joint_speed", "home_speed", "block_speed", "line_speed", "max_joint_vel", "max_gripper_rate", "track_err"):
         if not m[k] > 0:
             raise ConfigError(f"motion.{k}는 0보다 커야 해요")
     return cfg

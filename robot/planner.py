@@ -17,6 +17,13 @@ def min_jerk(n):
     return 10 * t**3 - 15 * t**4 + 6 * t**5
 
 
+def start_point(x, y, size, above, ahead, side=0.0):
+    """block의 TCP 목표 [m]: 블럭 윗면 + above, 베이스에서 블럭으로 뻗는 방향으로 ahead만큼 더 앞, side만큼 왼쪽
+    (goto.py, sim.py, gen.py가 같이 씀)."""
+    c, s = np.array([x, y]) / max(np.hypot(x, y), 1e-6)
+    return np.array([x + ahead * c - side * s, y + ahead * s + side * c, size + above])
+
+
 class Collision:
     """로봇 메시(볼록 껍질)와 테이블 평면, 그릇(속이 찬 원기둥)."""
 
@@ -68,8 +75,8 @@ class Planner:
         return max(int(round(seconds * self.mo["hz"])), 2)
 
     # ------------------------------------------------------------ 구간 만들기
-    def joint_seg(self, q0, q1):
-        n = self._steps(np.abs(q1 - q0).max() / self.mo["joint_speed"] * 1.875)
+    def joint_seg(self, q0, q1, speed):
+        n = self._steps(np.abs(q1 - q0).max() / speed * 1.875)
         return q0 + min_jerk(n)[:, None] * (q1 - q0)
 
     def line_seg(self, q0, p1):
@@ -116,13 +123,15 @@ class Planner:
         return z[1:].min()
 
     # ------------------------------------------------------------ 계획
-    def plan(self, q0, target, yaw, grip, tilts=None, roll=None):
+    def plan(self, q0, target, yaw, grip, tilts=None, roll=None, speed=None):
         """[(이름, 관절 경로)], 테이블 최소 간격. target None = 홈. tilts = 시도할 기울기 [deg] 순서 (기본: 수직부터).
 
         yaw None = 손목 회전 관절(그리퍼 바로 앞)을 블럭 면에 맞춰 돌리지 않음. 도착 각도는 roll [rad], 안 주면 지금 각도
-        (goto.py의 block과 sim.py는 home의 각도를 줌: 어디서 출발해도 같은 시작 자세)."""
+        (goto.py의 block과 sim.py는 home의 각도를 줌: 어디서 출발해도 같은 시작 자세).
+        speed = 옆으로 이동할 때의 관절 속도 [rad/s] (기본: 홈은 home_speed, 나머지는 joint_speed)."""
         q0 = np.asarray(q0, float)
         errs, reached = [], False
+        speed = speed or self.mo["home_speed" if target is None else "joint_speed"]
         if target is None:
             tilts = (0,)
         elif tilts is None:
@@ -136,7 +145,7 @@ class Planner:
                 for via_home in (False, True):
                     for tz in self.mo["transit_z"]:
                         try:
-                            return self._route(q0, target, yaw, tilt, grip, lift, via_home, tz, roll)
+                            return self._route(q0, target, yaw, tilt, grip, lift, via_home, tz, roll, speed)
                         except PlanError as e:
                             errs.append(str(e))
         if not reached:
@@ -144,7 +153,7 @@ class Planner:
                             f"{min(tilts)}~{max(tilts)}도로 닿을 수 없어요")
         raise PlanError("안전한 경로를 찾지 못했어요: " + " / ".join(dict.fromkeys(errs)))
 
-    def _route(self, q, target, yaw, tilt, grip, lift, via_home, tz, roll=None):
+    def _route(self, q, target, yaw, tilt, grip, lift, via_home, tz, roll, speed):
         segs, clear = [], []
 
         def add(name, qs, transit):
@@ -159,15 +168,15 @@ class Planner:
         down = -np.deg2rad(5) < now < np.deg2rad(self.mo["max_tilt_deg"] + 5)
         if target is not None and abs(now - tilt) < np.deg2rad(5) and np.linalg.norm(target - p) < 0.03:       # 가까우면 바로
             add("직선 이동", self.line_seg(q, target) if yaw is None and roll is None
-                else self.joint_seg(q, self.goal_q(target, yaw, seed(), tilt)), False)
+                else self.joint_seg(q, self.goal_q(target, yaw, seed(), tilt), speed), False)
             return segs, min(clear)
         if lift and down and p[2] < tz - 0.005:
             add("들어 올림", self.line_seg(q, np.r_[p[:2], tz]), False)
         if via_home or target is None:
-            add("홈으로", self.joint_seg(q, self.home), True)
+            add("홈으로", self.joint_seg(q, self.home, speed), True)
         if target is not None:
             hover = np.r_[target[:2], max(tz, target[2])]
-            add("목표 위로 이동", self.joint_seg(q, self.goal_q(hover, yaw, seed(), tilt)), True)
+            add("목표 위로 이동", self.joint_seg(q, self.goal_q(hover, yaw, seed(), tilt), speed), True)
             if hover[2] > target[2] + 1e-4:
                 add("내려감", self.line_seg(q, target), False)
         return segs, min(clear)

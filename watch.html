@@ -1,0 +1,55 @@
+<!DOCTYPE html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>학습 진행</title>
+<style>
+:root{--page:#f9f9f9;--card:#fff;--ink:#191919;--ink2:#666;--grid:#e7e7e7;--axis:#c2c2c2;--s:#257de0;--bad:#dc3c3d;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--page:#0b0b0b;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;--axis:#474747;--s:#338ced}}
+*{box-sizing:border-box}body{margin:0;padding:24px;background:var(--page);color:var(--ink);font:15px/1.5 system-ui,"Noto Sans KR",sans-serif}
+main{max-width:1240px;margin:auto}h1{font-size:20px;margin:0}#state{color:var(--ink2);margin:2px 0 14px}#state.bad{color:var(--bad)}
+.bar{height:8px;border-radius:4px;background:var(--grid);overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--s)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:14px 0}
+.tile,.card{background:var(--card);border-radius:10px;padding:14px 16px}.tile span{color:var(--ink2);font-size:13px}.tile b{display:block;font-size:24px;font-weight:600}.tile small{color:var(--ink2)}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr));gap:12px}
+h2{font-size:15px;margin:0}.card p{color:var(--ink2);font-size:13px;margin:0 0 6px}svg{display:block;width:100%;height:240px;touch-action:none}svg:focus-visible{outline:2px solid var(--s)}
+text{fill:var(--ink2);font-size:12px;font-variant-numeric:tabular-nums}text.end{fill:var(--ink);font-weight:600}
+details{margin-top:14px}table{border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:3px 18px 3px 0;text-align:right;font-weight:400}th{color:var(--ink2)}
+</style><main><h1 id="name">학습</h1><div id="state">기록을 기다리는 중</div><div class="bar"><i id="bar"></i></div><div class="tiles" id="tiles"></div><div class="charts" id="charts"></div>
+<details><summary>검증 기록 표</summary><table id="table"></table></details></main>
+<script>
+const $=i=>document.getElementById(i),NS="http://www.w3.org/2000/svg",f=(v,d)=>v.toLocaleString("ko",{minimumFractionDigits:d,maximumFractionDigits:d});
+const CH=[{k:"l1",t:"학습 오차 (L1)",p:"학습 데이터에서 예측한 동작과 정답의 차이. 낮을수록 좋음 (로그 눈금)",log:1,d:3},
+{k:"deg",t:"검증 오차: 관절 평균 (°)",p:"학습에 안 쓴 시연에서의 차이. 이것이 더 줄지 않으면 충분히 학습한 것",d:2,dot:1},
+{k:"loss",t:"총 손실",p:"학습 오차 + KL 항. 처음에 크게 떨어지는 것이 정상 (로그 눈금)",log:1,d:3},
+{k:"grip",t:"검증 오차: 그리퍼",p:"0 = 닫힘, 1 = 열림 기준의 차이",d:4,dot:1}];
+let D={},steps=1;
+function el(p,n,a,txt){const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(txt!=null)e.textContent=txt;p.append(e);return e}
+function ticks(lo,hi,log){const o=[];if(log){for(let e=Math.floor(Math.log10(lo));e<=Math.log10(hi)+1;e++)for(const m of[1,2,5]){const v=m*10**e;if(v>=lo*.999&&v<=hi*1.001)o.push(v)}
+ return o.length>6?o.filter(v=>/^1/.test(v.toExponential())):o}
+ const r=(hi-lo)/4,b=10**Math.floor(Math.log10(r)),s=[1,2,5,10].map(m=>m*b).find(x=>x>=r);for(let v=0;v<=hi*1.0001;v+=s)if(v>=lo)o.push(+v.toPrecision(10));return o}
+for(const c of CH){const b=document.createElement("div");b.className="card";const h=document.createElement("h2"),p=document.createElement("p");h.textContent=c.t;p.textContent=c.p;c.svg=document.createElementNS(NS,"svg");c.svg.tabIndex=0;c.svg.setAttribute("role","img");c.svg.setAttribute("aria-label",c.t);b.append(h,p,c.svg);$("charts").append(b);
+ const move=x=>{const a=D[c.k];if(!a||!a.length||!c.X)return;let i=0;a.forEach((q,j)=>{if(Math.abs(c.X(q[0])-x)<Math.abs(c.X(a[i][0])-x))i=j});c.hov=a[i][0];draw(c)};
+ c.svg.onpointermove=e=>move(e.clientX-c.svg.getBoundingClientRect().left);c.svg.onpointerleave=c.svg.onblur=()=>{c.hov=null;draw(c)};
+ c.svg.onkeydown=e=>{const a=D[c.k]||[],d={ArrowLeft:-1,ArrowRight:1}[e.key];if(!d||!a.length)return;e.preventDefault();let i=a.findIndex(q=>q[0]===c.hov);i=i<0?a.length-1:Math.max(0,Math.min(a.length-1,i+d));c.hov=a[i][0];draw(c)}}
+function draw(c){const s=c.svg,a=D[c.k]||[],W=s.clientWidth||480,H=240,L=52,R=60,T=12,B=30;s.replaceChildren();s.setAttribute("viewBox",`0 0 ${W} ${H}`);
+ if(!a.length){el(s,"text",{x:W/2,y:H/2,"text-anchor":"middle"},"첫 기록을 기다리는 중");return}
+ const v=a.map(q=>q[1]);let lo=c.log?Math.min(...v)/1.15:0,hi=Math.max(...v)*(c.log?1.15:1.12)||1;
+ const g=c.log?Math.log:x=>x,X=c.X=x=>L+x/steps*(W-L-R),Y=y=>H-B-(g(y)-g(lo))/(g(hi)-g(lo))*(H-T-B);
+ for(const t of ticks(lo,hi,c.log)){el(s,"line",{x1:L,x2:W-R,y1:Y(t),y2:Y(t),stroke:"var(--grid)"});el(s,"text",{x:L-8,y:Y(t)+4,"text-anchor":"end"},String(+t.toPrecision(3)))}
+ el(s,"line",{x1:L,x2:W-R,y1:H-B,y2:H-B,stroke:"var(--axis)"});
+ for(const t of[0,.25,.5,.75,1])el(s,"text",{x:X(t*steps),y:H-10,"text-anchor":"middle"},f(t*steps,0));
+ el(s,"path",{d:a.map((q,i)=>(i?"L":"M")+X(q[0]).toFixed(1)+" "+Y(q[1]).toFixed(1)).join(""),fill:"none",stroke:"var(--s)","stroke-width":2,"stroke-linejoin":"round","stroke-linecap":"round"});
+ const dot=q=>el(s,"circle",{cx:X(q[0]),cy:Y(q[1]),r:4.5,fill:"var(--s)",stroke:"var(--card)","stroke-width":2}),z=a.at(-1);
+ if(c.dot&&a.length<40)a.forEach(dot);dot(z);el(s,"text",{class:"end",x:X(z[0])+9,y:Y(z[1])+4},f(z[1],c.d));
+ const q=c.hov!=null&&a.find(q=>q[0]===c.hov);if(q){el(s,"line",{x1:X(q[0]),x2:X(q[0]),y1:T,y2:H-B,stroke:"var(--axis)"});dot(q);
+  const w=122,x=X(q[0])+w+12>W?X(q[0])-w-10:X(q[0])+10;el(s,"rect",{x,y:T,width:w,height:44,rx:6,fill:"var(--card)",stroke:"var(--axis)"});el(s,"text",{class:"end",x:x+10,y:T+18},f(q[1],c.d));el(s,"text",{x:x+10,y:T+35},f(q[0],0)+" 스텝")}}
+function tile(k,v,n){const d=document.createElement("div");d.className="tile";for(const[t,x]of[["span",k],["b",v],["small",n||""]]){const e=document.createElement(t);e.textContent=x;d.append(e)}$("tiles").append(d)}
+async function load(){let r;try{r=await(await fetch("/data")).json()}catch{$("state").textContent="그래프 프로그램과 연결이 끊겼어요. 마지막으로 받은 기록이에요. 다시 보려면 ./watch.py를 실행하세요";$("state").className="bad";return}
+ const by={},vb={};let meta={},end=false;for(const x of r.rows){if(x.steps){meta=x;end=false}else if(x.end)end=true;else if(x.val)vb[x.step]=x;else by[x.step]=x}
+ const a=Object.values(by),V=Object.values(vb);steps=meta.steps||1;D={l1:a.map(x=>[x.step,x.l1]),loss:a.map(x=>[x.step,x.loss]),deg:V.map(x=>[x.step,x.val[1]]),grip:V.map(x=>[x.step,x.val[2]])};
+ $("name").textContent="학습: "+r.name;const z=a.at(-1),n=z?z.step:0,p=Math.min(100,n/steps*100),stop=!end&&r.age>180;
+ $("bar").style.width=p+"%";$("state").className=stop?"bad":"";$("state").textContent=end?"학습이 끝났어요":stop?`${Math.round(r.age/60)}분째 새 기록이 없어요. 학습이 멈췄는지 확인하세요`:z?"학습 중":"준비 중 (데이터를 읽고 있어요)";
+ document.title=`${p.toFixed(0)}% 학습`;$("tiles").replaceChildren();tile("진행",f(n,0),`${f(steps,0)} 스텝 중 ${p.toFixed(1)}%`);
+ if(z){tile("남은 시간",end?"끝":z.left<1?"1분 안쪽":Math.round(z.left)+"분",`1초에 ${f(z.rate,1)}스텝`);tile("학습 오차 (L1)",f(z.l1,3),"낮을수록 좋음")}
+ if(V.length){const y=V.at(-1),b=V.reduce((m,x)=>x.val[0]<m.val[0]?x:m);tile("검증 오차",f(y.val[1],2)+"°",`관절 평균, ${f(y.step,0)}스텝`);tile("가장 좋은 모델",f(b.step,0)+"스텝",`관절 평균 ${f(b.val[1],2)}°`)}
+ const t=$("table");t.replaceChildren();for(const row of[["스텝","정규화 오차","관절 (°)","그리퍼"],...V.map(x=>[f(x.step,0),f(x.val[0],4),f(x.val[1],2),f(x.val[2],4)]).reverse()]){const tr=t.insertRow();for(const x of row){const c=document.createElement(t.rows.length>1?"td":"th");c.textContent=x;tr.append(c)}}
+ CH.forEach(draw)}
+load();setInterval(load,2000);onresize=()=>CH.forEach(draw);
+</script></html>

@@ -7,7 +7,10 @@ __doc__ = """시뮬에서 팔과 그리퍼를 직접 조종하고, 카메라와 
 
 블럭은 무작위 위치에 놓이고, 팔은 goto.py의 block과 같은 자세로 바로 갑니다. 그 뒤로는 물리 계산을 하므로
 그리퍼로 블럭을 집고 들 수 있습니다. 테이블, 그릇, 로봇 자신에 부딪히는 명령은 보내지 않습니다.
-'저장'을 누르면 카메라와 장면을 sim.yaml에 기록합니다. 실물 설정인 config.yaml은 바꾸지 않습니다.
+'저장'을 누르면
+  - 카메라와 장면: sim.yaml
+  - 블럭에 대한 지금 팔의 자세: config.yaml의 cube (above, ahead, side, tilt_deg, roll_deg). 이후 모든 블럭 위치의 시작 자세가 되고,
+    goto.py의 block (실물 포함)과 gen.py도 이 자세를 씁니다. 바꾸기 전 파일은 .bak으로 남깁니다.
 sim.yaml의 K, T는 OpenCV 방식 (x 오른쪽, y 아래, z 앞).
 손목 영상은 실물 카메라가 주는 그대로의 방향 (거꾸로 달려 있어 손가락이 위에서 내려옴). 모델에도 이대로 넣습니다."""
 import argparse
@@ -15,6 +18,7 @@ import base64
 import json
 import os
 import queue
+import re
 import shutil
 import threading
 import time
@@ -29,7 +33,7 @@ import yaml
 
 from robot import config
 from robot.kinematics import Kinematics
-from robot.planner import PlanError, Planner
+from robot.planner import PlanError, Planner, start_point
 from robot.sim import SUBSTEPS, build_model
 
 OUT = config.ROOT / "sim.yaml"
@@ -38,7 +42,7 @@ CV = np.diag([1.0, -1, -1])                                             # MuJoCo
 # 모든 각도가 0일 때의 카메라 축 (열 = 화면 오른쪽, 아래, 앞)
 DOWN = np.array([[0.0, 1, 0], [1, 0, 0], [0, 0, -1]])                   # 전역: 바로 아래를 봄 (화면 아래 = +x), 베이스 기준
 ALONG = np.array([[0.0, 0, 1], [-1, 0, 0], [0, -1, 0]])                 # 손목: 손가락과 나란히 앞을 봄, link5 기준
-SCENE_KEYS = ("x", "y", "yaw", "tilt", "height")
+SCENE_KEYS = ("x", "y", "yaw", "tilt", "height", "ahead", "side", "roll")
 ENV = {"table": "#9e8061", "cube": "#ff800d", "light": 100, "angle": 0, "table_x": 700, "table_y": 800, "bowl": 1, "bowl_x": 100, "bowl_y": 190}
 JOG = {"roll": 60, "tilt": 30}                                          # 회전 조종 속도 [deg/s]
 JOINT_SPEED = 1.0                                                       # 관절 슬라이더를 따라가는 속도 [rad/s]
@@ -46,7 +50,7 @@ GRIP_SPEED = 1.5                                                        # 그리
 TILT_MAX = 75
 FLIP = np.diag([-1.0, -1, 1])                                           # 손목 카메라는 180도 돌려 달려 있음
 CAM_KEYS = ("x", "y", "z", "pitch", "yaw", "roll", "fov")
-STRIP = (60, 30, 0, -12)                                                # 손목 화면을 볼 높이 (블럭 윗면에서 TCP까지 mm). -12 = 집는 순간
+STRIP = (90, 45, 0, -12)                                                # 손목 화면을 볼 높이 (블럭 윗면에서 TCP까지 mm). -12 = 집는 순간
 
 
 def rot(a, b, c):
@@ -78,9 +82,9 @@ def centered(R, K):
 
 
 class Studio:
-    def __init__(self):
+    def __init__(self, extra=None):
         self.cfg = config.load()
-        self.m = build_model(self.cfg)
+        self.m = build_model(self.cfg, extra)
         self.d, self.ds, r = mujoco.MjData(self.m), mujoco.MjData(self.m), self.cfg["robot"]     # 조종 중인 상태, 작은 화면용 자세
         self.kin = Kinematics(r["joint_min"], r["joint_max"])
         self.planner = Planner(self.kin, r["home"], self.cfg["motion"], self.cfg["bowl"])
@@ -119,24 +123,27 @@ class Studio:
     def pose(self, s, height):
         """home에서 block을 실행했을 때 도착하는 자세 (goto.py와 같은 계획 함수). 반환: 관절, 기울기 또는 None.
 
-        손목 회전 관절은 home의 각도 그대로라 블럭 회전(yaw)과는 무관."""
-        key = (s["x"], s["y"], s["tilt"], height)
+        손목 회전 관절은 정해진 각도(home + roll)라 블럭 회전(yaw)과는 무관."""
+        key = (s["x"], s["y"], s["tilt"], height, s["ahead"], s["side"], s["roll"])
         if key not in self.poses:
             if len(self.poses) > 500:
                 self.poses.clear()
-            p, home = np.array([s["x"], s["y"], self.cfg["cube"]["size"] * 1000 + height]) / 1000, self.cfg["robot"]["home"]
+            home = self.cfg["robot"]["home"]
+            p = start_point(s["x"] / 1000, s["y"] / 1000, self.cfg["cube"]["size"], height / 1000, s["ahead"] / 1000, s["side"] / 1000)
             try:
-                q = self.planner.plan(home, p, None, 0.5, range(int(s["tilt"]), -1, -5), home[4])[0][-1][1][-1]
+                q = self.planner.plan(home, p, None, 0.5, range(int(s["tilt"]), -1, -5), home[4] + np.deg2rad(s["roll"]))[0][-1][1][-1]
                 self.poses[key] = q, float(round(np.rad2deg(self.kin.tilt(q))))
             except PlanError:
                 self.poses[key] = None
         return self.poses[key]
 
     def descend(self, s, q, tilt):
-        """시작 자세에서 STRIP의 높이마다 내려간 자세 (안 닿으면 None)."""
+        """시작 자세에서 블럭까지 곧게 내려가는 동안, STRIP의 높이마다의 자세 (안 닿으면 None)."""
         out, yaw = [], self.kin.yaw(q)
         for h in STRIP:
-            r = self.kin.ik(np.array([s["x"], s["y"], self.cfg["cube"]["size"] * 1000 + h]) / 1000, yaw, q, np.deg2rad(tilt), restarts=1)
+            left = np.clip((h - STRIP[-1]) / max(s["height"] - STRIP[-1], 1), 0, 1)                # 1 = 시작, 0 = 집는 곳
+            p = start_point(s["x"] / 1000, s["y"] / 1000, self.cfg["cube"]["size"], h / 1000, s["ahead"] / 1000 * left, s["side"] / 1000 * left)
+            r = self.kin.ik(p, yaw, q, np.deg2rad(tilt), restarts=1)
             out.append(r.q if r.success else None)
         return out
 
@@ -145,7 +152,7 @@ class Studio:
         c, e = s["scene"], self.env
         for _ in range(200):
             x, y, yaw = (round(float(self.rng.uniform(*b))) for b in ((80, 350), (-250, 250), (-45, 45)))
-            if not 120 <= np.hypot(x, y) <= 340 or (e["bowl"] and np.hypot(e["bowl_x"] - x, e["bowl_y"] - y) < 90):
+            if not 120 <= np.hypot(x, y) <= 340 - c["ahead"] or (e["bowl"] and np.hypot(e["bowl_x"] - x, e["bowl_y"] - y) < 90):
                 continue
             if x > e["table_x"] - 220 or abs(y) > e["table_y"] / 2 - 20:
                 continue
@@ -168,6 +175,7 @@ class Studio:
 
     def home(self, s):
         self.teleport(self.cfg["robot"]["home"])
+        self.at_home = True
         return {}
 
     def put_cube(self, d, s):
@@ -175,13 +183,62 @@ class Studio:
         d.qpos[j.qposadr[0]:][:7] = [s["x"] / 1000, s["y"] / 1000, self.cfg["cube"]["size"] / 2, np.cos(a / 2), 0, 0, np.sin(a / 2)]
         d.qvel[j.dofadr[0]:][:6] = 0
 
+    def relative(self, s):
+        """블럭에 대한 지금 팔 목표의 자세 (mm, 도). 블럭이 놓은 자리에서 움직였으면 None."""
+        xy, at = np.array([s["x"], s["y"]]), self.d.body("cube").xpos * 1000
+        if np.linalg.norm(at - [*xy, self.cfg["cube"]["size"] * 500]) > 5:
+            return None
+        p, u = self.kin.fk(self.goal)[0] * 1000, xy / max(np.hypot(*xy), 1e-6)
+        d = p[:2] - xy
+        out = {"tilt": np.rad2deg(self.kin.tilt(self.goal)), "height": p[2] - self.cfg["cube"]["size"] * 1000, "ahead": d @ u,
+               "side": d @ [-u[1], u[0]], "roll": np.rad2deg(self.goal[4] - self.cfg["robot"]["home"][4])}
+        return {k: int(round(float(v))) for k, v in out.items()}
+
+    def save_start(self, s):
+        """지금 팔 자세를 block의 도착 자세로 config.yaml에 저장. 반환: 새 값 또는 None, 알릴 말."""
+        new = self.relative(s)
+        if self.at_home:
+            return None, "팔이 처음 자세라 시작 자세는 그대로 뒀어요"
+        if new is None:
+            return None, "블럭이 움직여서 시작 자세는 그대로 뒀어요"
+        if not (0 <= new["height"] <= 200 and max(abs(new["ahead"]), abs(new["side"])) <= 100 and 0 <= new["tilt"] <= 60):
+            return None, "팔이 블럭에서 너무 멀거나 기울기가 커서 시작 자세는 그대로 뒀어요"
+        size, seed, reach = self.cfg["cube"]["size"], self.goal.copy(), []
+        for r in range(12, 35):                                         # 정면의 블럭 거리 [cm]마다 갈 수 있는지
+            p = start_point(r / 100, 0.0, size, new["height"] / 1000, new["ahead"] / 1000, new["side"] / 1000)
+            got = self.kin.ik(p, None, np.r_[np.arctan2(p[1], p[0]), seed[1:]], np.deg2rad(new["tilt"]), restarts=1)
+            if got.success:
+                z, hit = self.col.check(got.q, 0.5)
+                if z >= self.cfg["motion"]["table_clear"] and not hit:
+                    reach.append(r)
+        if not reach:
+            return None, "다른 블럭 위치에서는 이 자세로 갈 수 없어 시작 자세는 그대로 뒀어요"
+        cube = {"above": new["height"] / 1000, "ahead": new["ahead"] / 1000, "side": new["side"] / 1000, "tilt_deg": new["tilt"], "roll_deg": new["roll"]}
+        text = config.CONFIG.read_text()
+        i = text.index("\ncube:")
+        j = text.index("\nbowl:", i)
+        part = text[i:j]
+        for k, v in cube.items():
+            part, n = re.subn(rf"(?m)^(  {k}: *[^\s#]+ *)(?=#)", lambda m: f"  {k}: {v} ".ljust(len(m[0])), part)
+            if n != 1:
+                raise ValueError(f"config.yaml의 cube.{k}를 찾지 못했어요")
+        if text[i:j] != part and any(self.cfg["cube"][k] != v for k, v in cube.items()):
+            shutil.copy2(config.CONFIG, f"{config.CONFIG}.bak.{time.strftime('%Y%m%d_%H%M%S')}")
+            config.CONFIG.write_text(text[:i] + part + text[j:])
+        self.cfg["cube"].update(cube)
+        return new, f"시작 자세: 앞 {new['ahead']}, 왼쪽 {new['side']}, 위 {new['height']} mm, 기울기 {new['tilt']}°. 정면 {min(reach)}~{max(reach)} cm에서 가능"
+
+    def start(self):
+        c = self.cfg["cube"]
+        return {"tilt": c["tilt_deg"], "height": round(c["above"] * 1000), "ahead": round(c["ahead"] * 1000), "side": round(c["side"] * 1000), "roll": c["roll_deg"]}
+
     # ---- 조종
     def teleport(self, q):
         """팔을 순간이동시키고 그리퍼를 엶."""
         self.d.qvel[:] = 0
         self.set_joints(self.d, q)
         self.goal, self.grip, self.to_q, self.to_grip = np.array(q, float), 0.5, None, 0.5
-        self.line_, self.last, self.until, self.note = None, None, 0.0, ""
+        self.line_, self.last, self.until, self.note, self.at_home = None, None, 0.0, "", False
         self.d.ctrl[:] = [*self.goal, self.grip]
         mujoco.mj_step(self.m, self.d, nstep=SUBSTEPS * 10)
 
@@ -218,6 +275,7 @@ class Studio:
     def tick(self, keys, speed):
         """제어 주기 한 번 (1 / hz 초): 목표를 옮기고 물리를 진행."""
         dt, why = 1 / self.hz, None
+        self.at_home = self.at_home and not any(keys.values()) and self.to_q is None
         if any(keys.values()):
             self.to_q, why = None, self.jog(keys, speed, dt)
         elif self.to_q is not None:
@@ -383,7 +441,7 @@ class Studio:
         q, g, z = self.d.qpos[self.qadr], float(self.d.qpos[self.gadr[0]]), float(self.d.body("cube").xpos[2])
         lo, hi = self.cfg["policy"]["held_range"]
         out["arm"] = {"q": np.rad2deg(q).round(1).tolist(), "grip": round(g * 100), "tcp": (self.kin.fk(q)[0] * 1000).round().tolist(),
-                      "tilt": round(float(np.rad2deg(self.kin.tilt(q)))), "note": self.note, "lift": round((z - self.cfg["cube"]["size"] / 2) * 1000),
+                      "tilt": round(float(np.rad2deg(self.kin.tilt(q)))), "note": self.note, "rel": self.relative(s["scene"]), "lift": round((z - self.cfg["cube"]["size"] / 2) * 1000),
                       "held": bool(self.to_grip < lo < g < hi and z > self.cfg["cube"]["size"] / 2 + 0.005)}
         T = self.cam_T("overview", s["overview"])
         f = T[:3, 2]
@@ -391,6 +449,8 @@ class Studio:
         return out
 
     def save(self, s):
+        start, note = self.save_start(s["scene"])
+        s["scene"].update(self.start())
         num = lambda a: [[round(float(v), 6) for v in r] for r in a]
         keep = {"scene": {k: float(s["scene"][k]) for k in SCENE_KEYS}, "env": s["env"],
                 **{c: {k: float(s[c][k]) for k in CAM_KEYS} for c in ("overview", "wrist")}}
@@ -405,7 +465,7 @@ class Studio:
             shutil.copy2(OUT, f"{OUT}.bak.{time.strftime('%Y%m%d_%H%M%S')}")
         OUT.write_text(head + yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=None, width=200))
         self.presets["saved"] = keep
-        return {"path": str(OUT), "saved_at": data["saved_at"]}
+        return {"path": str(OUT), "saved_at": data["saved_at"], "start": start, "note": note}
 
 
 def check(s):
@@ -468,7 +528,7 @@ def main():
         def do_GET(self):
             if self.path != "/":
                 return self.reply(b"", "text/plain", 404)
-            self.reply(PAGE.replace("__DATA__", json.dumps(data).replace("<", "\\u003c")).encode(), "text/html")
+            self.reply(PAGE.replace("__DATA__", json.dumps(data | {"start": st.start()}).replace("<", "\\u003c")).encode(), "text/html")
 
         def do_POST(self):
             if self.path not in calls or self.headers.get("Content-Type") != "application/json":

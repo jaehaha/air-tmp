@@ -1,0 +1,25 @@
+{
+ "step": 18000,
+ "val": [
+  0.05836278200149536,
+  1.1118806600570679,
+  0.006868587341159582
+ ],
+ "data": "air-final-dataset",
+ "args": {
+  "data": "~/air-final-dataset",
+  "out": "models/grasp_wrist",
+  "steps": "20000",
+  "batch": "32",
+  "lr": "1e-05",
+  "lr_backbone": "1e-05",
+  "chunk": "60",
+  "n_action": "30",
+  "kl": "10.0",
+  "val_every": "1000",
+  "workers": "8",
+  "log_every": "50",
+  "resume": "False",
+  "no_watch": "True"
+ }
+}

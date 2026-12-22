@@ -1,23 +1,22 @@
 """학습된 grasp 모델(ACT) 실행. goto.py의 grasp 명령이 사용합니다.
 
-모델 입력: overview / 손목 영상, 두 영상에서의 목표 큐브 마스크, 관절 5개 [rad] + 그리퍼 (1 열림 .. 0 닫힘)
-모델 출력: 같은 단위의 관절 / 그리퍼 목표. 한 번에 chunk를 예측해 앞의 n_action_steps개를 쓰고 다시 예측합니다.
-마스크는 큐브의 베이스 좌표를 각 카메라에 투영해서 만듭니다 (색을 쓰지 않음). 그리퍼가 닫힌 뒤에는 큐브가
-손에 붙어 움직인다고 보고 투영합니다. 설정은 config.yaml의 policy, wrist."""
+모델 입력: 손목 영상 (카메라에서 나온 방향 그대로), 관절 5개 [rad] + 그리퍼 (1 열림 .. 0 닫힘). 전역 카메라는 쓰지 않습니다.
+모델 출력: 같은 단위의 관절 / 그리퍼 목표. 한 번에 chunk를 예측해 앞의 n_action개를 쓰고 다시 예측합니다.
+설정은 config.yaml의 policy, wrist."""
 import json
+import os
 import threading
 import time
 from pathlib import Path
 
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
 import cv2
 import numpy as np
 
-import calib
-from detect import corners
 from robot.planner import PlanError
 
 HERE = Path(__file__).resolve().parent
-IMAGES = [f"observation.images.{k}" for k in ("overview", "wrist", "overview_mask", "wrist_mask")]
+CAM = "observation.images.wrist"
 CLOSED = 0.1                    # 그리퍼 명령이 이보다 작으면 닫는 중
 
 
@@ -42,40 +41,39 @@ def pick_device(torch):
 
 
 class Act:
-    """LeRobot ACT 체크포인트."""
+    """LeRobot ACT 체크포인트 (train.py가 만든 것)."""
 
-    def __init__(self, path):
+    def __init__(self, path, n_action=0):
         path = HERE / path
         if not (path / "model.safetensors").exists():
-            raise PolicyError(f"모델이 없어요: {path}")
+            raise PolicyError(f"모델이 없어요: {path}. ./setup.sh를 실행하세요")
         c = json.loads((path / "config.json").read_text())
         shapes = {k: tuple(v["shape"]) for k, v in c["input_features"].items()}
-        if c["type"] != "act" or set(shapes) != {*IMAGES, "observation.state"} or shapes["observation.state"] != (6,) \
+        if c["type"] != "act" or set(shapes) != {CAM, "observation.state"} or shapes["observation.state"] != (6,) \
                 or tuple(c["output_features"]["action"]["shape"]) != (6,):
             raise PolicyError(f"이 프로그램이 지원하지 않는 모델 입출력이에요: {c['type']}, {shapes}")
-        meta = path / "air_pnp_train.json"
-        if meta.exists() and json.loads(meta.read_text())["config"].get("relative_actions"):
-            raise PolicyError("상대 동작(relative_actions) 모델은 지원하지 않아요")
         try:
             import torch
             from lerobot.policies.act.modeling_act import ACTPolicy
             from lerobot.policies.factory import make_pre_post_processors
         except ImportError as e:
             raise PolicyError(f"추론 패키지가 없어요 ({e}). ./setup.sh를 실행하세요") from e
-        self.torch, self.hw = torch, shapes[IMAGES[0]][1:]
+        self.torch, self.hw = torch, shapes[CAM][1:]
         self.dev = pick_device(torch)
         self.net = ACTPolicy.from_pretrained(str(path)).to(self.dev).eval()
         self.pre, self.post = make_pre_post_processors(self.net.config, pretrained_path=str(path),
                                                        preprocessor_overrides={"device_processor": {"device": self.dev}})
-        self.n = self.net.config.n_action_steps
-        blank = np.zeros((*self.hw, 3), np.uint8)
-        self.chunk({**{k: blank for k in IMAGES}, "observation.state": np.zeros(6)})          # 첫 추론은 느려서 미리 한 번
+        self.n = min(n_action or self.net.config.n_action_steps, self.net.config.chunk_size)
+        self.chunk(np.zeros((480, 640, 3), np.uint8), np.zeros(6))                            # 첫 추론은 느려서 미리 한 번
 
-    def chunk(self, obs):
-        """관측 -> (chunk, 6) 목표."""
+    def resize(self, img):
+        return cv2.resize(img, self.hw[::-1], interpolation=cv2.INTER_AREA)
+
+    def chunk(self, img, state):
+        """손목 영상 (RGB) + 상태 6개 -> (chunk, 6) 목표."""
         t = self.torch
-        b = {k: t.from_numpy(np.ascontiguousarray(obs[k])).to(self.dev).permute(2, 0, 1)[None].float() / 255 for k in IMAGES}
-        b["observation.state"] = t.from_numpy(np.asarray(obs["observation.state"], np.float32)).to(self.dev)[None]
+        b = {CAM: t.from_numpy(self.resize(img)).to(self.dev).permute(2, 0, 1)[None].float() / 255,
+             "observation.state": t.from_numpy(np.asarray(state, np.float32)).to(self.dev)[None]}
         with t.inference_mode():
             return self.post(self.net.predict_action_chunk(self.pre(b)))[0].float().cpu().numpy().astype(float)
 
@@ -123,104 +121,40 @@ class Stream:
         self.cap.release()
 
 
-class RealCameras:
-    """실물 overview + 손목 카메라. get()은 왜곡을 펴고, overview는 학습 때의 카메라 시점으로 변환한 영상 (BGR).
-
-    변환은 테이블 평면 기준이라 테이블 위로 솟은 팔은 조금 기울어져 보임."""
+class WristCamera:
+    """실물 손목 카메라. get()은 왜곡을 편 영상 (BGR, 카메라에서 나온 방향 그대로)."""
 
     def __init__(self, cfg):
-        ov, w = calib.load_camera(calib.HERE / "config.yaml"), cfg["wrist"]
-        if ov["T_old"] is None:
-            raise PolicyError("overview 카메라 보정이 없어요. ./calib.py --save를 먼저 하세요")
-        mat = lambda k: np.array([[k[0], 0, k[2]], [0, k[1], k[3]], [0, 0, 1.0]])
-        plane = lambda K, T: K @ T[:3][:, [0, 1, 3]]                   # 테이블 (x, y, 1) -> 화면
-        self.raw = {"overview": (ov["K"], ov["dist"]), "wrist": (mat(w["K"]), np.asarray(w["dist"], float))}
-        self.K = {"overview": mat(cfg["policy"]["train_overview_K"]), "wrist": mat(w["K"])}
-        self.T_ov, self.T_tcp_cam = np.asarray(cfg["policy"]["train_overview_T"], float), np.asarray(w["T_tcp_cam"], float)
-        self.H = plane(self.K["overview"], self.T_ov) @ np.linalg.inv(plane(ov["K"], ov["T_old"]))
-        self.flip = bool(w["rotate_180"])
-        self.s = {"overview": Stream(ov["cam"])}
-        try:
-            self.s["wrist"] = Stream(w)
-        except PolicyError:
-            self.close()
-            raise
+        w = cfg["wrist"]
+        fx, fy, cx, cy = w["K"]
+        self.K, self.dist = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1.0]]), np.asarray(w["dist"], float)
+        self.T_tcp_cam, self.s = np.asarray(w["T_tcp_cam"], float), Stream(w)
 
     def get(self):
-        out = {k: cv2.undistort(s.get(), *self.raw[k]) for k, s in self.s.items()}
-        out["overview"] = cv2.warpPerspective(out["overview"], self.H, out["overview"].shape[1::-1])
-        return out
+        img = self.s.get()
+        return cv2.undistort(img, self.K, self.dist) if self.dist.any() else img.copy()
 
     def close(self):
-        for s in self.s.values():
-            s.close()
-
-
-class Observer:
-    """카메라 + 관절 -> 모델 입력."""
-
-    def __init__(self, cams, kin, hw, cube, size):
-        self.cams, self.kin, self.hw = cams, kin, hw
-        self.box = corners(cube.x, cube.y, cube.yaw, size)             # 큐브 꼭짓점 8개 (베이스 기준)
-        self.held = None                                                # 닫힌 순간 손 기준 꼭짓점
-        self.last = None
-
-    def close_on_cube(self, q):
-        if self.held is None:
-            p, R = self.kin.fk(q)
-            self.held = (self.box - p) @ R
-
-    def open(self):
-        self.held = None
-
-    def _mask(self, T, K, wh, pts):
-        P = pts @ T[:3, :3].T + T[:3, 3]
-        m = np.zeros(wh[::-1], np.uint8)
-        if (P[:, 2] > 0.01).all():
-            uv = P[:, :2] / P[:, 2:] * (K[0, 0], K[1, 1]) + (K[0, 2], K[1, 2])
-            uv = np.clip(uv, -5000, 5000)
-            cv2.fillConvexPoly(m, cv2.convexHull(np.round(uv * 16).astype(np.int32)), 255, shift=4)
-        return m
-
-    def __call__(self, q, grip):
-        c, (p, R) = self.cams, self.kin.fk(q)
-        pts = self.box if self.held is None else self.held @ R.T + p
-        T_base_tcp = np.eye(4)
-        T_base_tcp[:3, :3], T_base_tcp[:3, 3] = R, p
-        T = {"overview": c.T_ov, "wrist": np.linalg.inv(T_base_tcp @ c.T_tcp_cam)}
-        obs, wh = {"observation.state": np.append(q, grip)}, self.hw[::-1]
-        for k, img in c.get().items():
-            m = self._mask(T[k], c.K[k], img.shape[1::-1], pts)
-            if k == "wrist" and c.flip:
-                img, m = img[::-1, ::-1], m[::-1, ::-1]
-            obs[f"observation.images.{k}"] = cv2.resize(img, wh, interpolation=cv2.INTER_AREA)[..., ::-1]
-            m = (cv2.resize(m, wh, interpolation=cv2.INTER_AREA) > 127).astype(np.uint8) * 255
-            obs[f"observation.images.{k}_mask"] = np.repeat(m[..., None], 3, 2)
-        self.last = obs
-        return obs
-
-    def picture(self):
-        """모델이 보는 영상 (초록 = 마스크 윤곽), BGR."""
-        out = []
-        for k in ("overview", "wrist"):
-            im = self.last[f"observation.images.{k}"][..., ::-1].copy()
-            cs, _ = cv2.findContours(self.last[f"observation.images.{k}_mask"][..., 0].copy(), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-            out.append(cv2.drawContours(im, cs, -1, (0, 255, 0), 1))
-        return np.hstack(out)
+        self.s.close()
 
 
 class Grasp:
     """arm.servo에 넘기는 제어기: 모델 -> 닫힘 확인 -> 정해진 동작으로 들어 올림 (못 쥐었으면 열고 올라감)."""
 
-    def __init__(self, act, obs, arm, pc, log=None):
-        self.act, self.obs, self.arm, self.pc, self.log = act, obs, arm, pc, log
+    def __init__(self, act, cam, arm, pc, log=None):
+        self.act, self.cam, self.arm, self.pc, self.log = act, cam, arm, pc, log
         self.plan, self.i, self.n_closed, self.script, self.k = [], 0, 0, None, 0
         self.prev, self.result = None, None
+        self.sub = max(1, round(arm.mo["hz"] / pc["hz"]))              # 모델 한 스텝을 모터 명령 몇 번에 나눠 보낼지
+        self.j, self.a0, self.a1 = self.sub, None, None                 # 지금 나눠 보내는 스텝: 몇 번째, 시작, 끝
 
-    def first(self, q, grip):
-        """첫 예측 (움직이지 않음)."""
-        self.plan, self.i = self.act.chunk(self.obs(q, grip)), 0
+    def predict(self, q, grip):
+        self.plan, self.i = self.act.chunk(self.cam.get()[..., ::-1], np.append(q, grip)), 0
         return self.plan
+
+    def picture(self):
+        """모델이 보는 크기의 영상, BGR."""
+        return self.act.resize(self.cam.get())
 
     def _rise(self, q, height):
         """수직으로 들어 올리는 경로. 팔이 거의 다 뻗어 못 올라가면 높이를 줄임."""
@@ -245,13 +179,9 @@ class Grasp:
             self.script = wait + [(p, 0.0 if held else 0.5) for p in path]
             self.script += [self.script[-1]] * (self.arm.mo["hz"] // 2)
             self.result = "held" if held else "missed"
-            if not held:
-                self.obs.open()
         if self.log and self.k % 3 == 1:
             try:
-                if self.script is not None:
-                    self.obs(q, grip)
-                self.log.write(self.obs.picture())
+                self.log.write(self.picture())
             except PolicyError:                    # 정해진 동작은 카메라 없이도 끝까지 함
                 pass
         if self.script is not None:
@@ -260,12 +190,14 @@ class Grasp:
                     self.result = "dropped"
                 return None
             return self.script.pop(0)
-        if self.i >= min(self.act.n, len(self.plan)):
-            self.plan, self.i = self.act.chunk(self.obs(q, grip)), 0
-        a = self.plan[self.i]
-        self.i += 1
+        if self.j >= self.sub:
+            if self.i >= min(self.act.n, len(self.plan)):
+                self.predict(q, grip)
+            self.a0 = np.append(self.arm.start(), self.arm.grip) if self.a1 is None else self.a1
+            self.a1, self.i, self.j = self.plan[self.i], self.i + 1, 0
+        self.j += 1
+        a = self.a0 + (self.a1 - self.a0) * self.j / self.sub
         if a[5] < CLOSED:
-            self.obs.close_on_cube(q)
             self.n_closed += 1
         else:
             self.n_closed = 0

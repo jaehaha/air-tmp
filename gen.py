@@ -5,7 +5,7 @@ __doc__ = """시뮬에서 집기 시연을 만들어 저장합니다 (로봇, �
     ./gen.py                       시연 1개를 data/에 저장
     ./gen.py --video ~/test.mp4    영상도 만듦 (왼쪽 = 손목 카메라, 오른쪽 = 옆에서 본 모습)
 
-블럭을 무작위로 놓고 goto.py의 block 자세에서 시작해, 수직으로 내려가 잡고 들어 올립니다. 손목 회전은 고정.
+블럭을 무작위로 놓고 goto.py의 block 자세에서 시작해, 블럭까지 곧게 내려가 잡고 들어 올립니다. 시작할 때 손목 회전은 늘 같음.
 카메라와 장면은 sim.yaml (./sim.py에서 저장). 실패한 시연은 버리고 다시 만듭니다.
 저장 내용 (30 Hz): wrist = 손목 영상 (RGB), state = 관절 5개 [rad] + 그리퍼 (0 닫힘 .. 1 열림), action = 그때 보낸 목표."""
 import argparse
@@ -26,7 +26,7 @@ LIFT, SETTLE, CLOSE, HOLD = 0.06, 0.3, 0.8, 0.5                          # 들�
 
 def grasp_path(st):
     """시작 관절값에서 테이블에 안 닿는 가장 낮은 곳까지 내려가는 경로와, 다시 올라오는 경로."""
-    p = st.kin.fk(st.goal)[0]
+    p = st.d.body("cube").xpos.copy()
     for z in np.arange(st.cfg["cube"]["size"] / 2, st.cfg["cube"]["size"], 0.001):
         try:
             down = st.planner.line_seg(st.goal, np.r_[p[:2], z])
@@ -48,11 +48,13 @@ def side_view(st):
     return st.r.render()[..., ::-1].copy()
 
 
-def episode(st, s, video):
-    """시연 하나. 반환: 기록, 성공 여부."""
+def episode(st, s, video, size=(320, 240), start=None):
+    """시연 하나. size = 저장할 영상 크기 (None = 그대로), start = 시작 자세를 바꾸는 함수. 반환: 기록, 성공 여부, 영상 장면."""
     c = st.random(s)
     st.set_cams(s)
     st.start_cube, st.start_pan = st.d.body("cube").xpos.copy(), float(st.goal[0])
+    if start:
+        start(st)
     down, up = grasp_path(st)
     n = lambda sec: int(sec * st.hz)
     cmds = [(st.goal, 0.5, "start")] * n(SETTLE) + [(q, 0.5, "down") for q in down] + [(down[-1], 0.0, "close")] * n(CLOSE)
@@ -61,7 +63,7 @@ def episode(st, s, video):
     for q, g, name in cmds:
         mujoco.mj_forward(st.m, st.d)
         img = st.shot(st.d, "wrist")
-        rec["wrist"].append(cv2.resize(img, (320, 240), interpolation=cv2.INTER_AREA)[..., ::-1])
+        rec["wrist"].append((cv2.resize(img, size, interpolation=cv2.INTER_AREA) if size else img)[..., ::-1])
         rec["state"].append(np.append(st.d.qpos[st.qadr], st.d.qpos[st.gadr[0]]))
         if video:
             frames.append((img, side_view(st), name))
@@ -101,7 +103,7 @@ def main():
         raise SystemExit("sim.yaml이 없어요. ./sim.py에서 카메라를 정하고 저장하세요")
     st.rng, saved, cube = np.random.default_rng(a.seed), st.presets["saved"], st.cfg["cube"]
     s = {**saved, "env": {**sim.ENV, **saved.get("env", {})},
-         "scene": {"x": 200.0, "y": 0.0, "yaw": 0.0, "tilt": float(cube["tilt_deg"]), "height": cube["above"] * 1000}}
+         "scene": {"x": 200.0, "y": 0.0, "yaw": 0.0, "tilt": float(cube["tilt_deg"]), "height": cube["above"] * 1000, "ahead": cube["ahead"] * 1000, "side": cube["side"] * 1000, "roll": float(cube["roll_deg"])}}
     out, done, tries, frames = config.ROOT / "data", 0, 0, []
     out.mkdir(exist_ok=True)
     while done < a.n:
