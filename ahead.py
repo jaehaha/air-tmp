@@ -23,16 +23,27 @@ def above_route(planner, cfg, q, grip, x, y, tilt):
     return target, *planner.plan(q, target, None, grip, range(tilt, -1, -5), home[4] + np.deg2rad(cube["roll_deg"]), cfg["motion"]["block_speed"])
 
 
-def bowl_route(planner, cfg, q, grip, x, y):
-    """그릇 위로. 그리퍼 각도는 자유: 관절을 가장 적게 움직이는 기울기부터 시도."""
-    target, turn = np.array([x, y, cfg["bowl"]["height"] + cfg["bowl"]["above"]]), {}
+def bowl_pose(planner, cfg, x, y):
+    """그릇 위의 관절 자세. 그리퍼 각도는 자유: home에서 관절을 가장 적게 움직이는 기울기부터. home에서 갈 수 있는 것만."""
+    target, found, home = np.array([x, y, cfg["bowl"]["height"] + cfg["bowl"]["above"]]), [], planner.home
     for deg in range(0, int(cfg["motion"]["max_tilt_deg"]) + 1, 5):
-        r = planner.kin.ik(target, None, q, np.deg2rad(deg), restarts=2)
+        r = planner.kin.ik(target, None, home, np.deg2rad(deg), restarts=2)
         if r.success:
-            turn[deg] = np.abs(r.q - q).max()
-    if not turn:
-        raise PlanError("그릇이 너무 멀거나 가까워 닿을 수 없어요. 그릇을 옮기세요")
-    return target, *planner.plan(q, target, None, grip, sorted(turn, key=turn.get), speed=cfg["motion"]["bowl_speed"])
+            found.append(r.q)
+    err = PlanError("그릇이 너무 멀거나 가까워 닿을 수 없어요. 그릇을 옮기세요")
+    for q in sorted(found, key=lambda q: np.abs(q - home).max()):
+        try:
+            for grip in (0.0, 0.5):
+                planner.plan_joints(home, q, grip, "그릇 위로")
+            return q
+        except PlanError as e:
+            err = e
+    raise err
+
+
+def bowl_route(planner, q, grip, pose):
+    """저장한 그릇 위 자세로."""
+    return planner.kin.fk(pose)[0], *planner.plan_joints(q, pose, grip, "그릇 위로")
 
 
 # ---------------------------------------------------------------- 다른 프로세스에서 실행
@@ -52,11 +63,9 @@ def _look(scene):
         return detect.look()
 
 
-def _bowl(q, scene, known):
-    _, seen = _look(scene)
-    b = seen or known
-    PLANNER.col.set_bowl(b.x, b.y)
-    return seen, bowl_route(PLANNER, CFG, q, 0.0, b.x, b.y)
+def _bowl(q, bowl, pose):
+    PLANNER.col.set_bowl(bowl.x, bowl.y)
+    return bowl_route(PLANNER, q, 0.0, pose)
 
 
 def _above(q, grip, bowl, x, y, tilt):
@@ -85,8 +94,8 @@ class Ahead:
     def look(self, scene):
         return self._go(_look, scene)
 
-    def bowl(self, q, scene, known):
-        return self._go(_bowl, np.array(q), scene, known)
+    def bowl(self, q, bowl, pose):
+        return self._go(_bowl, np.array(q), bowl, pose)
 
     def above(self, q, grip, bowl, x, y, tilt):
         return self._go(_above, np.array(q), grip, bowl, x, y, tilt)

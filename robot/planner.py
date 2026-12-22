@@ -153,6 +153,31 @@ class Planner:
                             f"{min(tilts)}~{max(tilts)}도로 닿을 수 없어요")
         raise PlanError("안전한 경로를 찾지 못했어요: " + " / ".join(dict.fromkeys(errs)))
 
+    def plan_joints(self, q0, goal, grip, name):
+        """정해진 관절 자세(goal)로 가는 [(이름, 관절 경로)], 테이블 최소 간격. home처럼 IK를 풀지 않고 home_speed로 감."""
+        errs, goal = [], np.asarray(goal, float)
+        for lift in (True, False):
+            for via_home in (False, True):
+                for tz in self.mo["transit_z"]:
+                    q, segs = np.asarray(q0, float), []
+                    p, now = self.kin.fk(q)[0], self.kin.tilt(q)
+                    try:
+                        if lift and p[2] < tz - 0.005 and -np.deg2rad(5) < now < np.deg2rad(self.mo["max_tilt_deg"] + 5):
+                            segs.append(("들어 올림", self.line_seg(q, np.r_[p[:2], tz]), False))
+                            q = segs[-1][1][-1]
+                        if via_home:
+                            segs.append(("홈으로", self.joint_seg(q, self.home, self.mo["home_speed"]), True))
+                            q = self.home
+                        segs.append((name, self.joint_seg(q, goal, self.mo["home_speed"]), True))
+                        clear, q = [], np.asarray(q0, float)
+                        for _, qs, transit in segs:
+                            clear.append(self.verify(q, qs, grip, transit))
+                            q = qs[-1]
+                        return [s[:2] for s in segs], min(clear)
+                    except PlanError as e:
+                        errs.append(str(e))
+        raise PlanError("안전한 경로를 찾지 못했어요: " + " / ".join(dict.fromkeys(errs)))
+
     def _route(self, q, target, yaw, tilt, grip, lift, via_home, tz, roll, speed):
         segs, clear = [], []
 

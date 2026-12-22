@@ -18,7 +18,7 @@ overview 카메라로 큐브를 찾아 OMX 로봇 팔을 그 위로 옮기는 �
 | `./goto.py --dataset` | 실물 시연 모으기: 블럭 위까지 자동, 집기는 리더암으로 조종하며 녹화 (`~/air-real-dataset`) | 필요 (리더암도) |
 | `./record.py ~/air-real-dataset --to ~/air-real-lerobot` | 찍은 시연을 LeRobot 데이터셋으로 변환 | 필요 없음 |
 | `./goto.py --sim` | MuJoCo 창에서 실행 | 필요 없음 |
-| `./goto.py` | 실물 이동. `block` = 큐브 윗면 9 cm 위, 3 cm 앞으로, `grasp` = 학습된 모델로 집기, `bowl` = 그릇 테두리 8 cm 위로 | 움직임 |
+| `./goto.py` | 실물 이동. `block` = 큐브 윗면 9 cm 위, 3 cm 앞으로, `grasp` = 학습된 모델로 집기, `bowl` = 켤 때 찾아 저장한 그릇 위 자세로 (옮겼으면 `bowl new`) | 움직임 |
 
 - `config.yaml`: 카메라, 보정 결과, 로봇, 속도, 안전 간격, 큐브. `marker.yaml`: 마커 위치
 - 좌표: 원점 = 베이스 중심의 테이블 윗면, +x 로봇 정면, +y 로봇 왼쪽, +z 위

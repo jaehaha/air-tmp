@@ -24,6 +24,8 @@ class Arm:
         self.kin = Kinematics(self.r["joint_min"], self.r["joint_max"])
         self.planner = Planner(self.kin, self.r["home"], self.mo, cfg["bowl"])
         self.dt = 1 / self.mo["hz"]
+        self.bowl = self.bowl_q = None      # 저장한 그릇 위치와 그 위의 관절 자세 (goto.py)
+        self.moved, self.bowl_err = 0.0, ""
         self.grip = None                    # 그리퍼 명령 (1 열림 .. 0 닫힘)
         self.stop = False
         self._t = None
@@ -72,9 +74,10 @@ class Arm:
         self._t += self.dt
         time.sleep(max(self._t - now, 0))
 
-    def run(self, segs, grip=None):
-        """[(이름, 관절 경로)] 실행. 반환: 멈춘 이유 또는 None (정상 도착)."""
+    def run(self, segs, grip=None, grip_after=0.0):
+        """[(이름, 관절 경로)] 실행. 반환: 멈춘 이유 또는 None (정상 도착). grip은 경로를 grip_after (0..1)만큼 간 뒤부터 움직임."""
         grip = self.grip if grip is None else float(np.clip(grip, 0, 1))
+        wait = int(grip_after * sum(len(q) for _, q in segs))
         dq, dg, up = (self.mo[k] * self.dt for k in ("max_joint_vel", "max_gripper_rate", "grip_open_rate"))
         last, bad, self.stop, self._t = self.start(), 0, False, None
         lo, hi = np.minimum(self.kin.lo, last), np.maximum(self.kin.hi, last)      # 접힌 자세에서 시작하는 경우
@@ -89,7 +92,9 @@ class Arm:
                     if (q < lo - 0.01).any() or (q > hi + 0.01).any():
                         return self.halt("관절 한계를 넘는 명령")
                     last = last + np.clip(q - last, -dq, dq)
-                    self.grip += float(np.clip(grip - self.grip, -dg, up))
+                    wait -= 1
+                    if wait < 0:
+                        self.grip += float(np.clip(grip - self.grip, -dg, up))
                     self._send(last, self.grip)
                     self._pace()
                     bad = bad + 1 if np.abs(last - self.joints()).max() > self.mo["track_err"] else 0
