@@ -158,7 +158,7 @@ def main():
         print(f"가능한 곳의 거리: 베이스 중심에서 {r.min():.0f}~{r.max():.0f} mm (방향에 따라 다르니 그림을 볼 것)")
     out = paint(img, cam, cfg, pts, res, step)
     if bowl:                                                        # 그릇 안의 블럭은 뺌
-        cubes = [c for c in cubes if np.hypot(c.x - bowl.x, c.y - bowl.y) > cfg["bowl"]["top_diameter"] / 2 + 0.03]
+        cubes = [c for c in cubes if not detect.in_bowl(c, bowl, cfg["bowl"])]
     for k, c in enumerate(cubes, 1):
         good = ok[np.argmin(np.hypot(*(pts - [c.x, c.y]).T))]
         print(f"블럭 {k}: ({c.x * 1000:.0f}, {c.y * 1000:.0f}) mm -> {'가능' if good else '안 됨'}")

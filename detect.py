@@ -166,6 +166,16 @@ def find_bowl(img, cam, cc, bc):
     return (Bowl(p[0], p[1], s, bowl_outline(p, bc, cam)) if s >= bc["min_score"] else None), s
 
 
+def in_bowl(c, bowl, bc):
+    """그릇 영역 안의 블럭인지: 화면에서 그릇 윤곽 안이거나, 계산한 위치가 테두리 + 3 cm 안 (그릇 안의 블럭은 높아서 조금 밀려 보임)."""
+    if np.hypot(c.x - bowl.x, c.y - bowl.y) < bc["top_diameter"] / 2 + 0.03:
+        return True
+    if c.outline is None or bowl.outline is None:                  # 시뮬레이터 안의 위치를 그대로 쓸 때
+        return False
+    u, v = c.outline.reshape(-1, 2).mean(0)
+    return cv2.pointPolygonTest(np.asarray(bowl.outline, np.float32).reshape(-1, 1, 2), (float(u), float(v)), False) >= 0
+
+
 def draw(img, cubes, skipped, cam, size, bowl=None, bc=None):
     img = calib.draw(img, cam["T_old"], cam["K"], cam["dist"], {})
     for k, c in enumerate(cubes, 1):
@@ -204,8 +214,8 @@ def look(image=None, out=calib.HERE / "out"):
     cubes, skipped = find_cubes(img, cam, cc)
     bowl, near = find_bowl(img, cam, cc, bc)
     if bowl:                                                   # 그릇 안의 블럭은 높이가 달라 좌표가 틀리므로 제외
+        cubes = [c for c in cubes if not in_bowl(c, bowl, bc)]
         inside = lambda p: cv2.pointPolygonTest(bowl.outline.reshape(-1, 1, 2), (float(p[0]), float(p[1])), False) >= 0
-        cubes = [c for c in cubes if not inside(c.outline.mean(0))]
         skipped = [s for s in skipped if not inside(s[0])]
     for k, c in enumerate(cubes, 1):
         print(f"블럭 {k}: x {c.x * 1000:.1f}, y {c.y * 1000:.1f} mm, 회전 {np.rad2deg(c.yaw):.0f}°, 겹침 {c.score:.2f}")

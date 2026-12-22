@@ -128,8 +128,13 @@ def look(arm):
     return scene
 
 
+def outside_bowl(arm, cubes):
+    """그릇 영역 안의 것을 뺀 블럭 목록. 지금 그릇이 안 보여도 마지막으로 찾은 위치로 뺌."""
+    return [c for c in cubes if arm.bowl is None or not detect.in_bowl(c, arm.bowl, arm.cfg["bowl"])]
+
+
 def find_block(arm, k):
-    cubes, _ = look(arm)
+    cubes = outside_bowl(arm, look(arm)[0])
     if len(cubes) < k:
         raise PlanError(f"{k}번 블럭이 없어요")
     c = cubes[k - 1]
@@ -358,12 +363,6 @@ def done(arm, ok, what):
         raise Stopped
     if not ok:
         raise Failed(what)
-
-
-def outside_bowl(arm, cubes):
-    """그릇 안에 넣은 것을 뺀 블럭 목록."""
-    near = arm.cfg["bowl"]["top_diameter"] / 2 + 0.03               # 그릇이 팔에 가려 안 보이면 안의 블럭이 조금 밀려 보임
-    return [c for c in cubes if arm.bowl is None or np.hypot(c.x - arm.bowl.x, c.y - arm.bowl.y) > near]
 
 
 def table_cubes(arm):

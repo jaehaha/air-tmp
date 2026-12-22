@@ -62,9 +62,10 @@ motion:
   hz: 30                         # 명령 주기
   joint_speed: 0.4               # 이동 중 가장 많이 도는 관절의 최대 속도 [rad/s]
   home_speed: 0.8                # home 명령일 때의 joint_speed
-  block_speed: 0.8               # block 명령일 때의 joint_speed (grasp가 먼저 블럭 위로 갈 때도)
+  block_speed: 1.6               # block 명령일 때의 joint_speed (grasp가 먼저 블럭 위로 갈 때도)
+  bowl_speed: 0.8                # bowl 명령일 때의 joint_speed (블럭을 쥐고 가므로 너무 빠르면 놓칠 수 있음)
   line_speed: 0.05               # 수직 이동 속도 [m/s]
-  max_joint_vel: 1.5             # 안전 한계: 이보다 빠른 명령은 잘라냄 [rad/s]
+  max_joint_vel: 1.8             # 안전 한계: 이보다 빠른 명령은 잘라냄 [rad/s]
   max_gripper_rate: 4.0          # 그리퍼(0..1) 초당 변화 한계
   grip_open_rate: 2.0            # 그리퍼를 벌릴 때의 속도 (open, demo에서 놓을 때). 작을수록 천천히 벌림
   track_err: 0.2                 # 명령과 실제 관절이 이만큼 [rad] 벌어진 채 이어지면 정지

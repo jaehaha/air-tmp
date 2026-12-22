@@ -32,7 +32,7 @@ def bowl_route(planner, cfg, q, grip, x, y):
             turn[deg] = np.abs(r.q - q).max()
     if not turn:
         raise PlanError("그릇이 너무 멀거나 가까워 닿을 수 없어요. 그릇을 옮기세요")
-    return target, *planner.plan(q, target, None, grip, sorted(turn, key=turn.get))
+    return target, *planner.plan(q, target, None, grip, sorted(turn, key=turn.get), speed=cfg["motion"]["bowl_speed"])
 
 
 # ---------------------------------------------------------------- 다른 프로세스에서 실행
