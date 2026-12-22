@@ -5,3 +5,4 @@ out/
 # 100 MB 제한 때문에 parts/로 나눠 올림. setup.sh가 합침
 models/grasp_v3/model.safetensors
 models/grasp_v3/model.safetensors.tmp
+data/

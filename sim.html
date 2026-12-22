@@ -1,0 +1,98 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><title>시뮬 조종 (sim.py)</title><style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#17191c;color:#e6e6e3;font:14px/1.45 "Noto Sans CJK KR","Noto Sans KR",sans-serif;display:grid;grid-template-columns:minmax(0,1fr) 390px;height:100vh}
+main{padding:12px 14px;overflow:auto}aside{background:#1f2226;border-left:1px solid #33373c;overflow:auto;padding:12px 16px 90px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+#strip{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
+figure{margin:0}figcaption{display:flex;justify-content:space-between;gap:8px;margin-bottom:4px}img{width:100%;display:block;background:#000;aspect-ratio:4/3}
+#view{cursor:grab;touch-action:none}.ok{color:#7fd08a}.mid{color:#e5c15c}.bad{color:#f08a7c}.dim{color:#9aa0a6;font-size:13px}
+#state{display:flex;flex-wrap:wrap;gap:4px 18px;margin-bottom:10px;font-variant-numeric:tabular-nums;min-height:21px}
+details{border-top:1px solid #33373c;padding:8px 0}details:first-child{border-top:0}summary{font-size:15px;font-weight:600;cursor:pointer;padding:2px 0 6px}
+.row{display:grid;grid-template-columns:108px 1fr 72px;gap:8px;align-items:center;margin:3px 0}.row input{width:100%;min-width:0}
+input[type=number]{background:#14161a;color:inherit;border:1px solid #3b4046;border-radius:4px;padding:3px 5px;font:inherit;font-variant-numeric:tabular-nums}
+input[type=color]{height:28px;padding:1px;background:#14161a;border:1px solid #3b4046;border-radius:4px}input[type=range]{accent-color:#5b9cf0}
+button{background:#2c3137;color:inherit;border:1px solid #454b52;border-radius:5px;padding:6px 10px;font:inherit;cursor:pointer;touch-action:none;user-select:none}
+button:hover{background:#383e45}button.on{background:#2f6fd0;border-color:#5b9cf0}button:disabled{opacity:.4;cursor:default}
+.pre{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}
+.pad{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:4px 0 8px}.pad button{padding:7px 2px;line-height:1.2}kbd{font:12px/1 inherit;color:#9aa0a6;display:block;margin-top:3px}
+#bar{position:fixed;right:0;bottom:0;width:390px;padding:12px 16px;background:#1f2226;border-top:1px solid #33373c;display:flex;gap:12px;align-items:center}
+#save{background:#2f6fd0;border-color:#2f6fd0;font-weight:600;padding:8px 18px}
+</style><main>
+<div id="state"></div>
+<div class="two"><figure><figcaption><b>손목 카메라</b><span id="sw"></span></figcaption><img id="wrist" alt="손목 카메라 화면"></figure>
+<figure><figcaption><b>둘러보기</b><span class="dim">끌기 = 회전, 휠 = 확대</span></figcaption><img id="view" alt="장면 전체" draggable="false"></figure></div>
+<div class="two"><figure><figcaption><b>전역 카메라</b><span id="so"></span></figcaption><img id="overview" alt="전역 카메라 화면"></figure>
+<div><b>수직으로 내려갈 때의 손목 화면</b> <span class="dim">블럭 윗면에서 TCP까지의 높이</span><div id="strip"></div></div></div>
+</main><aside id="ctl"></aside>
+<div id="bar"><button id="save">저장</button><span id="msg" class="dim">카메라와 장면을 sim.yaml에 저장해요</span></div>
+<script>
+const D=__DATA__,P=D.presets,$=i=>document.getElementById(i),el=(t,c,h)=>{const e=document.createElement(t);if(c)e.className=c;if(h)e.innerHTML=h;return e};
+const S={scene:{x:200,y:0,yaw:0,tilt:45,height:60},overview:{...P.real.overview},wrist:{...P.real.wrist},env:{...D.env},view:{dist:.9,az:140,el:-25},speed:50};
+if(P.saved)for(const g of["overview","wrist","env"])if(P.saved[g])Object.assign(S[g],P.saved[g]);
+const live={q:[0,0,0,0,0],grip:50},held=new Set(),sync={};let sendQ=null,sendG=null,touch=true,running=false,dirty=false,dragJ=false,closed=false,resets=null;
+
+// ---- 화면 갱신: 움직이는 동안 계속 요청
+async function post(u,b){const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});if(!r.ok)throw Error(await r.text()||r.status);return r.json()}
+const AX={x:["x+","x-"],y:["y+","y-"],z:["z+","z-"],roll:["r+","r-"],tilt:["t+","t-"]};
+const keys=()=>Object.fromEntries(Object.entries(AX).map(([k,[a,b]])=>[k,held.has(a)-held.has(b)]));
+const body=o=>({...S,keys:keys(),...o});
+async function run(){if(running)return;running=true;try{let go=true;while(go||held.size||touch||resets||sendQ||sendG!==null){
+  if(resets){const u=resets;resets=null;try{const r=await post(u,body());if(u=="/random"){Object.assign(S.scene,r);sync.scene()}closed=false;$("msg").textContent="";}catch(e){$("msg").textContent=e.message}touch=true}
+  const o={q:sendQ,grip:sendG,touch};sendQ=null;sendG=null;touch=false;
+  const r=await post("/step",body(o));show(r);go=r.moving}}
+ catch(e){$("msg").textContent="오류: sim.py가 켜져 있는지 확인하세요 ("+e.message+")";held.clear();touch=false}
+ running=false}
+const pct=(v,t)=>`<span class="${v>=90?"ok":v>=40?"mid":"bad"}">블럭 ${v}% 보임</span>${t||""}`;
+function show(r){for(const k of["overview","wrist"])$(k).src=r[k].img;$("view").src=r.view;
+ $("so").innerHTML=pct(r.overview.seen);$("sw").innerHTML=pct(r.wrist.seen);
+ const a=r.arm;live.q=a.q;live.grip=a.grip;if(!dragJ)sync.arm();
+ $("state").innerHTML=`<span>TCP <b>${a.tcp.join(", ")}</b> mm</span><span>기울기 <b>${a.tilt}°</b></span><span>그리퍼 <b>${a.grip}%</b></span>`+(a.held?`<span class="ok">블럭을 들고 있어요 (${a.lift} mm)</span>`:"")+(a.note?`<span class="bad">${a.note}</span>`:"");
+ if(r.strip)$("strip").innerHTML=r.strip.map(x=>`<figure><figcaption><span>${x.h==-12?"집는 순간":x.h/10+" cm"}</span>${x.img?pct(x.seen):'<span class="bad">안 닿음</span>'}</figcaption>${x.img?`<img src="${x.img}" alt="">`:""}</figure>`).join("")}
+
+// ---- 조절판
+const ctl=$("ctl");
+function group(title,open){const d=el("details");d.open=open;d.append(el("summary","",title));ctl.append(d);return d}
+function row(box,label,a,b,st,get,set){const r=el("label","row",`<span>${label}</span><input type=range min=${a} max=${b} step=${st}><input type=number step=${st}>`),[,s,n]=r.children;
+ const f=v=>{if(v!==""&&isFinite(v))set(+v)};s.oninput=()=>{n.value=s.value;f(s.value)};n.oninput=()=>{s.value=n.value;f(n.value)};s.onchange=()=>s.blur();
+ box.append(r);return()=>{if(document.activeElement!==n)n.value=get();s.value=get()}}
+function btn(box,label,fn){const b=el("button","",label);b.onclick=()=>{b.blur();fn()};box.append(b);return b}
+
+let g=group("팔 조종",true),pad=el("div","pad");
+const J=[["x+","앞으로","↓ S"],["x-","뒤로","↑ W"],["y+","로봇 왼쪽","→ D"],["y-","로봇 오른쪽","← A"],["z+","위로","R"],["z-","아래로","F"],["r+","손목 회전 +","E"],["r-","손목 회전 −","Q"],["t+","더 기울이기","T"],["t-","세우기","G"]];
+for(const [k,l,key] of J){const b=el("button","",l+`<kbd>${key}</kbd>`);b.dataset.k=k;b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);hold(k,1)};b.onpointerup=b.onpointercancel=()=>{hold(k,0);b.blur()};pad.append(b)}
+g.append(el("div","dim","누르고 있는 동안 움직여요. 화살표 방향은 전역 카메라 화면 기준"),pad);
+function hold(k,on){on?held.add(k):held.delete(k);document.querySelectorAll(`[data-k="${k}"]`).forEach(b=>b.classList.toggle("on",!!on));if(on)run()}
+let pre=el("div","pre");g.append(pre);
+const grip=v=>{closed=v<.25;sendG=v;run()};
+btn(pre,"그리퍼 닫기",()=>grip(0));btn(pre,"그리퍼 열기 (Space)",()=>grip(.5));btn(pre,"블럭 위로",()=>{resets="/reset";run()});btn(pre,"처음 자세",()=>{resets="/home";run()});
+const A=[row(g,"이동 속도 (mm/s)",5,150,5,()=>S.speed,v=>{S.speed=v})];A[0]();
+g=group("관절과 그리퍼 직접 조절",false);
+const JR=["베이스 회전","어깨","팔꿈치","손목 굽힘","손목 회전"].map((l,i)=>row(g,l+" (°)",D.limits[i][0],D.limits[i][1],1,()=>Math.round(live.q[i]),v=>{live.q[i]=v;sendQ=[...live.q];run()}));
+JR.push(row(g,"그리퍼 (%)",0,100,1,()=>live.grip,v=>{grip(v/100)}));sync.arm=()=>JR.forEach(f=>f());
+g.addEventListener("pointerdown",()=>dragJ=true);addEventListener("pointerup",()=>dragJ=false);
+
+const change=()=>{touch=true;dirty=true;$("msg").textContent="저장하지 않은 변경이 있어요";run()};
+g=group("블럭과 시작 자세",true);pre=el("div","pre");g.append(pre);btn(pre,"블럭 무작위로 놓기 (N)",()=>{resets="/random";run()});
+{const f=[["tilt","그리퍼 기울기 (°)",0,60,1],["height","블럭 위 높이",0,150,1],["x","블럭 x (mm)",80,350,1],["y","블럭 y (mm)",-250,250,1],["yaw","블럭 회전 (°)",-45,45,1]].map(([k,l,a,b,s])=>row(g,l,a,b,s,()=>S.scene[k],v=>{S.scene[k]=v;resets="/reset";run()}));sync.scene=()=>f.forEach(x=>x());sync.scene()}
+const names={real:"지금 실물",train:"기존 학습",saved:"저장한 값"};
+const rest=t=>[["pitch",t[0],-180,180,.5],["yaw",t[1],-90,90,.5],["roll","화면 회전 (°)",-180,180,.5],["fov","세로 화각 (°)",15,120,.5]];
+for(const [c,title,rows,open] of [["wrist","손목 카메라",[["x","TCP에서 뒤로",-50,200,1],["z","손가락에서 띄움",-50,200,1],["y","좌우 (mm)",-100,100,1],...rest(["손가락과의 각도","좌우 각도 (°)"])],true],
+ ["overview","전역 카메라 (위치 찾기용)",[["x","앞뒤 x (mm)",0,1000,1],["y","좌우 y (mm)",-500,500,1],["z","높이 z (mm)",200,1500,1],...rest(["앞뒤 각도 (°)","좌우 각도 (°)"])],false]]){
+ g=group(title,open);pre=el("div","pre");g.append(pre);for(const n in names){const b=btn(pre,names[n],()=>{Object.assign(S[c],P[n][c]);sync[c]();change()});b.dataset.p=n;b.disabled=!P[n]}
+ const f=rows.map(([k,l,a,b,s])=>row(g,l,a,b,s,()=>S[c][k],v=>{S[c][k]=v;change()}));sync[c]=()=>f.forEach(x=>x());sync[c]()}
+g=group("장면",false);pre=el("div","pre");g.append(pre);btn(pre,"기본값",()=>{Object.assign(S.env,D.env);sync.env();change()});btn(pre,"흰 테이블",()=>{S.env.table="#aaaaaa";sync.env();change()});
+{const f=[["table","테이블 색"],["cube","블럭 색"]].map(([k,l])=>{const r=el("label","row",`<span>${l}</span><input type=color>`);r.children[1].oninput=e=>{S.env[k]=e.target.value;change()};g.append(r);return()=>r.children[1].value=S.env[k]});
+ f.push(...[["light","조명 밝기 (%)",20,200,5],["angle","조명 방향 (°)",-180,180,5],["table_x","테이블 앞뒤 (mm)",400,1200,10],["table_y","테이블 좌우 (mm)",400,1400,10],["bowl_x","그릇 x (mm)",-150,400,5],["bowl_y","그릇 y (mm)",-350,350,5]].map(([k,l,a,b,s])=>row(g,l,a,b,s,()=>S.env[k],v=>{S.env[k]=v;change()})));
+ const r=el("label","row",'<span>그릇 놓기</span><input type=checkbox style="width:18px;height:18px">');r.children[1].onchange=e=>{S.env.bowl=+e.target.checked;e.target.blur();change()};g.append(r);f.push(()=>r.children[1].checked=!!S.env.bowl);sync.env=()=>f.forEach(x=>x());sync.env()}
+
+// ---- 키보드, 마우스, 저장
+const KEY={ArrowDown:"x+",KeyS:"x+",ArrowUp:"x-",KeyW:"x-",ArrowRight:"y+",KeyD:"y+",ArrowLeft:"y-",KeyA:"y-",KeyR:"z+",KeyF:"z-",KeyE:"r+",KeyQ:"r-",KeyT:"t+",KeyG:"t-"};
+addEventListener("keydown",e=>{if(e.ctrlKey||e.metaKey||e.altKey||["number","color"].includes(e.target.type))return;
+ if(KEY[e.code]){e.preventDefault();if(!e.repeat)hold(KEY[e.code],1)}else if(e.code=="Space"){e.preventDefault();if(!e.repeat)grip(closed?.5:0)}else if(e.code=="KeyN"&&!e.repeat){resets="/random";run()}});
+addEventListener("keyup",e=>{if(KEY[e.code])hold(KEY[e.code],0)});addEventListener("blur",()=>[...held].forEach(k=>hold(k,0)));
+const v=$("view");v.onpointerdown=e=>{v.setPointerCapture(e.pointerId);v.onpointermove=m=>{S.view.az-=m.movementX*.4;S.view.el=Math.max(-89,Math.min(20,S.view.el-m.movementY*.4));run()}};v.onpointerup=()=>v.onpointermove=null;
+v.addEventListener("wheel",e=>{e.preventDefault();S.view.dist=Math.max(.3,Math.min(4,S.view.dist*(e.deltaY>0?1.1:.9)));run()},{passive:false});
+$("save").onclick=async()=>{$("save").blur();try{const r=await post("/save",body());P.saved=JSON.parse(JSON.stringify(S));document.querySelectorAll('[data-p=saved]').forEach(b=>b.disabled=false);dirty=false;$("msg").textContent=r.saved_at.slice(11)+" 저장했어요: sim.yaml"}catch(e){$("msg").textContent="저장 실패: "+e.message}};
+addEventListener("beforeunload",e=>{if(dirty)e.preventDefault()});
+resets="/random";run();
+</script></html>

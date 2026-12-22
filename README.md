@@ -8,6 +8,8 @@ overview 카메라로 큐브를 찾아 OMX 로봇 팔을 그 위로 옮기는 �
 | `./detect.py` | 큐브와 그릇 좌표 출력, `out/detect.png` 저장 | 안 움직임 |
 | `./goto.py --watch` | 관절 각도와 좌표를 계속 표시 | 읽기만 |
 | `./goto.py --release` | 토크 풀기 (팔을 받치고) | 처짐 |
+| `./sim.py` | 브라우저에서 시뮬 팔과 그리퍼를 직접 조종하고, 카메라와 장면을 정해 `sim.yaml`에 저장 (화면은 `sim.html`) | 필요 없음 |
+| `./gen.py -n 5 --video ~/a.mp4` | `sim.yaml` 설정으로 시뮬 집기 시연을 만들어 `data/`에 저장 | 필요 없음 |
 | `./goto.py --sim` | MuJoCo 창에서 실행 | 필요 없음 |
 | `./goto.py` | 실물 이동. `block` = 큐브 윗면 6 cm 위로, `grasp` = 학습된 모델로 집기, `bowl` = 그릇 테두리 8 cm 위로 | 움직임 |
 

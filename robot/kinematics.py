@@ -1,7 +1,7 @@
 """FK / IK (numpy). model/kinematics.json = omx_f.xml에서 뽑은 관절 체인과 TCP.
 
 TCP는 두 손가락 사이의 잡는 점. IK 목표 = TCP 위치 + 그리퍼 기울기 tilt (0 = 수직 아래, + = 손끝이 베이스 바깥쪽을 향함)
-(+ 선택: 손가락이 벌어지는 방향 yaw)."""
+(+ 선택: 손가락이 벌어지는 방향 yaw. 안 주면 손목 회전 관절은 q_init의 각도 그대로)."""
 import json
 from dataclasses import dataclass
 
@@ -83,6 +83,9 @@ class Kinematics:
             s = rng.uniform(np.maximum(self.lo, -1.6), np.minimum(self.hi, 1.6))
             s[0] = mid[0]
             seeds.append(s)
+        if yaw is None and q_init is not None:            # 방향을 안 정하면 손목 회전은 q_init의 각도 그대로
+            for s in seeds[1:]:
+                s[-1] = seeds[0][-1]
         best = None
         for s in seeds:
             r = self._solve(s, target, yaw, tilt, pos_tol, ang_tol)
@@ -113,5 +116,7 @@ class Kinematics:
             if yaw is None:
                 Jr = (np.eye(3) - np.outer(a, a)) @ Jr
             J = np.vstack([Jp, w_ang * Jr])
+            if yaw is None:
+                J[:, -1] = 0                              # 손목 회전은 위치와 기울기에 거의 무관 (TCP가 축에서 1.6 mm): 쓰지 않고 고정
             dq = J.T @ np.linalg.solve(J @ J.T + damping * np.eye(6), np.r_[e_pos, w_ang * e_ang])
             q = np.clip(q + dq * min(1.0, 0.3 / max(np.linalg.norm(dq), 1e-12)), self.lo, self.hi)

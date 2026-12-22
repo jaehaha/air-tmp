@@ -10,6 +10,7 @@ __doc__ = """베이스 기준 좌표를 입력하면 충돌 없는 경로를 계
 입력:  x y z          목표 [mm], 예: 180 0 100
        x y z yaw      그리퍼가 벌어지는 방향까지 지정 [deg] (0 = x축, 90 = y축)
        block          카메라로 블럭을 찾아 그 위(윗면 + 6 cm)로 이동. 손끝을 앞쪽으로 45도 기울임. block 2 = 두 번째 블럭
+                      (손목 회전 모터는 home의 각도 그대로: 블럭 면에 맞춰 돌리지 않음)
        grasp          학습된 모델로 블럭을 집음. 블럭 위가 아니면 먼저 block을 실행. grasp 2 = 두 번째 블럭
        bowl           그릇을 찾아 테두리 중심의 8 cm 위로 이동 (그리퍼 각도는 자유, 그리퍼는 그대로 쥔 채)
        home / open / close / where
@@ -71,8 +72,8 @@ def start_real(arm):
     return True
 
 
-def go(arm, target, yaw, confirm, tilts=None):
-    segs, clear = arm.planner.plan(arm.start(), target, yaw, arm.grip, tilts)
+def go(arm, target, yaw, confirm, tilts=None, roll=None):
+    segs, clear = arm.planner.plan(arm.start(), target, yaw, arm.grip, tilts, roll)
     tilt = np.rad2deg(arm.kin.tilt(segs[-1][1][-1]))
     print(f"계획: {' -> '.join(n for n, _ in segs)}, {sum(len(q) for _, q in segs) * arm.dt:.1f}초, "
           f"테이블과 최소 간격 {clear * 1000:.0f} mm, 그리퍼 기울기 {tilt:.0f}°")
@@ -140,22 +141,15 @@ def go_bowl(arm, confirm):
 
 
 def go_above(arm, c, confirm, tilt):
-    """블럭 위로 이동. 손끝을 tilt [deg]만큼 바깥쪽으로 기울이고 (안 닿으면 5도씩 세움) 블럭 면에 맞춰 돌림.
+    """블럭 위로 이동. 손끝을 tilt [deg]만큼 바깥쪽으로 기울임 (안 닿으면 5도씩 세움).
 
-    도착하면 arm.cube에 블럭을 기억."""
+    손목 회전 관절(그리퍼 바로 앞 모터)은 블럭 면에 맞춰 돌리지 않고 home의 각도로 둠: grasp 데이터의 시작 자세를
+    늘 같게 하려는 것. 도착하면 arm.cube에 블럭을 기억."""
     arm.cube, cube = None, arm.cfg["cube"]
     target = np.array([c.x, c.y, cube["size"] + cube["above"]])
     print(f"블럭 위로: ({', '.join(f'{v * 1000:.0f}' for v in target)}) mm")
-    err, q = None, arm.start()
-    turns = sorted((c.yaw + i * np.pi / 2 for i in range(2)), key=lambda y: abs(arm.kin.ik(target, y, q, np.deg2rad(tilt)).q[4]))
-    for yaw in turns:                                     # 면 방향 두 가지 중 손목을 덜 비트는 쪽부터 (모델이 학습한 자세)
-        try:
-            if go(arm, target, yaw, confirm, range(tilt, -1, -5)):
-                arm.cube = c
-            return
-        except PlanError as e:
-            err = err or e
-    raise err
+    if go(arm, target, None, confirm, range(tilt, -1, -5), arm.r["home"][4]):
+        arm.cube = c
 
 
 def load_model(arm):
