@@ -48,6 +48,13 @@ robot:
   joint_max: [2.6, 1.6, 1.6, 1.7, 2.8]
   home: [0.0, -1.0, 0.6, 1.2, 0.0]
 
+leader:                          # 리더암 (goto.py --dataset). 관절은 팔로워와 같은 각도로 움직임
+  port: /dev/ttyACM1             # USB를 다시 꽂으면 번호가 바뀔 수 있음. ls -l /dev/serial/by-id/의 이름으로 적으면 안 바뀜
+  spring_mA: 100                 # 그리퍼 손잡이가 스스로 펴지는 힘
+
+dataset:                         # goto.py --dataset
+  timeout_s: 60                  # 시연 하나의 최대 길이
+
 motion:
   hz: 30                         # 명령 주기
   joint_speed: 0.4               # 이동 중 가장 많이 도는 관절의 최대 속도 [rad/s]

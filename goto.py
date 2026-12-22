@@ -4,6 +4,7 @@ __doc__ = """베이스 기준 좌표를 입력하면 충돌 없는 경로를 계
 
     ./goto.py                 실물 로봇. 명령을 입력하면 확인 없이 바로 움직임 (켤 때 좌표와 토크만 y로 확인)
     ./goto.py --sim           MuJoCo 창에서 실행 (로봇 불필요)
+    ./goto.py --dataset       실물 시연 모으기: block까지 자동으로 가고, 리더암으로 집는 것을 ~/air-real-dataset에 녹화 (--dataset 폴더)
     ./goto.py --release       실물의 토크 풀기 (팔이 처지니 손으로 받칠 것)
     ./goto.py --watch         실물의 관절 각도와 좌표를 계속 표시 (읽기 전용, 팔을 손으로 움직이며 확인)
 
@@ -23,8 +24,10 @@ TCP는 두 손가락 사이의 잡는 점이고 (손끝은 그보다 약 17 mm �
 충돌 검사 대상은 테이블, 로봇 자신, 카메라로 찾은 그릇입니다. 큐브, 카메라 거치대 같은 물건은 모릅니다."""
 import argparse
 import os
+import select
 import sys
 import time
+from pathlib import Path
 
 if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
     os.environ.setdefault("MUJOCO_GL", "egl")      # 화면이 없을 때 시뮬 카메라 그리기 (mujoco를 부르기 전에)
@@ -35,8 +38,10 @@ import numpy as np
 import calib
 import detect
 import policy
+import record
 from robot import config
 from robot.arm import Arm, describe
+from robot.leader import Leader
 from robot.omx import MotorError, OmxMotors
 from robot.planner import PlanError, start_point
 from robot.sim import SimCamera, SimMotors
@@ -176,7 +181,7 @@ def grasp(arm, k):
     try:
         if arm.act is None:
             load_model(arm)
-        cam = SimCamera(arm.motors, arm.kin, arm.cfg) if isinstance(arm.motors, SimMotors) else policy.WristCamera(arm.cfg)
+        cam = wrist_camera(arm)
         out = calib.HERE / "out"
         out.mkdir(exist_ok=True)
         log = cv2.VideoWriter(str(out / "grasp.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), arm.mo["hz"] / 3, arm.act.hw[::-1])
@@ -242,6 +247,90 @@ def set_grip(arm, g):
         print(f"[정지] {why}")
 
 
+def enter_pressed():
+    """기다리지 않고 Enter가 눌렸는지 확인."""
+    if select.select([sys.stdin], [], [], 0)[0]:
+        sys.stdin.readline()
+        return True
+    return False
+
+
+def wrist_camera(arm):
+    return SimCamera(arm.motors, arm.kin, arm.cfg) if isinstance(arm.motors, SimMotors) else policy.WristCamera(arm.cfg)
+
+
+def teleop(arm, leader, folder):
+    """블럭 위에서 리더암으로 조종하며 시연 하나를 녹화."""
+    c, r = arm.cube, arm.r
+    leader_q = r["sign"] * np.deg2rad(leader.read()[0]) + r["offset"]
+    gap = np.rad2deg((leader_q - arm.start() + np.pi) % (2 * np.pi) - np.pi)
+    print("리더암을 로봇과 비슷한 자세로 잡으세요. 지금 차이 (베이스, 어깨, 팔꿈치, 손목 굽힘, 손목 회전): " + ", ".join(f"{v:.0f}°" for v in gap))
+    input("손잡이를 편 채로 Enter = 조종과 녹화 시작 > ")
+    cam = wrist_camera(arm)
+    try:
+        ctl = record.Teleop(arm, leader, cam, enter_pressed, GRIP_OPEN)
+        print("녹화 중. 리더암으로 블럭을 집어 들어 올린 뒤 Enter = 끝 (Ctrl-C = 정지)", flush=True)
+        arm.cube = None
+        why = arm.servo(ctl, arm.cfg["dataset"]["timeout_s"], np.array([c.x, c.y]), np.inf, patient=True)
+    finally:
+        cam.close()
+    if why:
+        print(f"[정지] {why}")
+    rows, (lo, hi) = ctl.trimmed(), arm.cfg["policy"]["held_range"]
+    if len(rows) < arm.mo["hz"]:
+        print("움직인 시간이 1초도 안 돼 저장하지 않아요")
+        return
+    grip = rows[-1][1][5]
+    print(f"{len(rows) / arm.mo['hz']:.1f}초 녹화. 끝에서 {'블럭을 쥔 것 같아요' if lo < grip <= hi else '빈손인 것 같아요'} (그리퍼 {grip:.2f})")
+    if input("Enter = 저장, x = 버림 > ").strip():
+        print("버렸어요")
+        return
+    print(f"저장: {record.save(folder, rows, arm.mo['hz'], (c.x, c.y, c.yaw))} (모두 {len(record.files(folder))}개)")
+
+
+def off_table(arm):
+    """손끝이 테이블에 너무 가까우면 수직으로 올림 (그 자리에서는 그리퍼를 열거나 출발할 수 없음)."""
+    q = arm.start()
+    if min(arm.planner.col.check(q, g)[0] for g in (arm.grip, GRIP_OPEN, 0.0)) >= arm.mo["table_clear"] + 0.01:
+        return
+    for h in (0.05, 0.03, 0.015):
+        try:
+            seg = arm.planner.line_seg(q, arm.kin.fk(q)[0] + [0, 0, h])
+            break
+        except PlanError as e:
+            err = e
+    else:
+        raise err
+    why = arm.run([("테이블에서 올라감", seg)])
+    if why:
+        raise PlanError(why)
+
+
+def collect(arm, leader, folder):
+    """시연 모으기: 그리퍼 열기 -> home -> 블럭 놓기 -> block -> 리더암 조종과 녹화를 반복."""
+    folder = Path(folder).expanduser()
+    folder.mkdir(parents=True, exist_ok=True)
+    print(f"저장할 곳: {folder} (지금 {len(record.files(folder))}개)")
+    leader.setup_grip(input, arm.cfg["leader"]["spring_mA"])
+    while True:
+        try:
+            off_table(arm)
+            if abs(arm.grip - GRIP_OPEN) > 0.02:
+                input("\n그리퍼를 열어요. 쥔 블럭이 떨어지니 받칠 준비를 하고 Enter > ")
+                set_grip(arm, GRIP_OPEN)
+            if np.abs(arm.joints() - arm.r["home"]).max() > 0.1 and not go(arm, None, None):
+                return
+            if input("\n블럭을 놓고 손을 뺀 뒤 Enter = 블럭 위로 이동 (q = 끝) > ").strip().lower() in ("q", "quit", "exit"):
+                return
+            go_above(arm, find_block(arm, 1), int(arm.cfg["cube"]["tilt_deg"]))
+            if arm.cube is not None:
+                teleop(arm, leader, folder)
+        except (PlanError, policy.PolicyError) as e:
+            print(f"[안 움직임] {e}")
+            if input("Enter = 다시, q = 끝 > ").strip().lower() == "q":
+                return
+
+
 def command(arm, line, cube):
     """한 줄 실행. False = 종료."""
     w = line.replace(",", " ").lower().split()
@@ -281,10 +370,11 @@ def main():
     ap.add_argument("--sim", action="store_true", help="실물 대신 MuJoCo 창에서 실행")
     ap.add_argument("--watch", action="store_true", help="실물 관절 값을 읽기만 해서 표시")
     ap.add_argument("--release", action="store_true", help="실물의 토크 풀기")
+    ap.add_argument("--dataset", nargs="?", const="~/air-real-dataset", metavar="폴더", help="리더암으로 시연을 모음 (기본 폴더: ~/air-real-dataset)")
     a = ap.parse_args()
     if a.sim and (a.watch or a.release):
         ap.error("--watch와 --release는 실물에서만 써요")
-    motors = None
+    motors = leader = None
     try:
         cfg = config.load()
         motors = SimMotors(cfg) if a.sim else OmxMotors(cfg["robot"]["port"])
@@ -296,10 +386,15 @@ def main():
             motors.open_port()
             release(arm)
             return
-        try:
-            load_model(arm)                 # 토크를 켜기 전에 미리
-        except policy.PolicyError as e:
-            print(f"[참고] {e}\n  grasp 외의 기능은 쓸 수 있어요")
+        if a.dataset:                       # 리더암은 로봇 토크를 켜기 전에 확인
+            leader = Leader(cfg["leader"]["port"], cfg["robot"]["port"])
+            leader.open()
+            print(f"리더암 연결됨 ({cfg['leader']['port']})")
+        else:
+            try:
+                load_model(arm)             # 토크를 켜기 전에 미리
+            except policy.PolicyError as e:
+                print(f"[참고] {e}\n  grasp 외의 기능은 쓸 수 있어요")
         print(f"[{'시뮬레이터 (MuJoCo)' if a.sim else '실물 로봇'}]")
         if a.sim:
             note = motors.show()
@@ -310,6 +405,9 @@ def main():
             print("모터를 건드리지 않고 종료해요")
             return
         arm.take_over()
+        if a.dataset:
+            collect(arm, leader, a.dataset)
+            return
         while True:
             x, y, z = arm.tcp() * 1000
             try:
@@ -323,6 +421,8 @@ def main():
     except (config.ConfigError, MotorError) as e:
         sys.exit(f"[중단] {e}")
     finally:
+        if leader is not None:
+            leader.close()
         if motors is not None:
             motors.close()                  # 실물은 토크를 켠 채 자세 유지
 

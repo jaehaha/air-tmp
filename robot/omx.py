@@ -20,7 +20,7 @@ REG = {                                    # 이름: (주소, 바이트, 부호 
     "Homing_Offset": (20, 4, True), "Max_Voltage_Limit": (32, 2, False), "Min_Voltage_Limit": (34, 2, False),
     "Torque_Enable": (64, 1, False), "Hardware_Error_Status": (70, 1, False),
     "Position_D_Gain": (80, 2, False), "Position_I_Gain": (82, 2, False), "Position_P_Gain": (84, 2, False),
-    "Goal_Position": (116, 4, True), "Present_Current": (126, 2, True), "Present_Position": (132, 4, True),
+    "Goal_Current": (102, 2, True), "Goal_Position": (116, 4, True), "Present_Current": (126, 2, True), "Present_Position": (132, 4, True),
     "Present_Input_Voltage": (144, 2, False), "Present_Temperature": (146, 1, False),
 }
 
@@ -47,6 +47,7 @@ def pct_to_raw(pct):
 
 class OmxMotors:
     realtime = True
+    ids, models = IDS, MODELS
 
     def __init__(self, port, sdk=None):
         if sdk is None:
@@ -55,8 +56,9 @@ class OmxMotors:
         self.port, self.pkt = sdk.PortHandler(port), sdk.PacketHandler(2.0)
 
     # ------------------------------------------------------------ 레지스터
-    def get(self, reg, ids=IDS):
+    def get(self, reg, ids=None):
         addr, size, signed = REG[reg]
+        ids = ids or self.ids
         rd = self.sdk.GroupSyncRead(self.port, self.pkt, addr, size)
         for i in ids:
             rd.addParam(i)
@@ -69,11 +71,11 @@ class OmxMotors:
         out = {i: rd.getData(i, addr, size) for i in ids}
         return {i: v - (1 << 8 * size) if signed and v >> (8 * size - 1) else v for i, v in out.items()}
 
-    def set(self, reg, value, ids=IDS):
+    def set(self, reg, value, ids=None):
         """모터마다 쓰고 응답 확인."""
         addr, size, _ = REG[reg]
         fn = {1: self.pkt.write1ByteTxRx, 2: self.pkt.write2ByteTxRx, 4: self.pkt.write4ByteTxRx}[size]
-        for i in ids:
+        for i in ids or self.ids:
             v = value[i] if isinstance(value, dict) else value
             comm, err = fn(self.port, i, addr, v & ((1 << 8 * size) - 1))
             if comm != self.sdk.COMM_SUCCESS:
@@ -103,14 +105,17 @@ class OmxMotors:
         """포트를 열고 모터를 확인. 모터에는 아무것도 쓰지 않음."""
         self.open_port()
         found = {}
-        for i in IDS:
+        for i in self.ids:
             model, comm, _ = self.pkt.ping(self.port, i)
             if comm == self.sdk.COMM_SUCCESS:
                 found[i] = model
         if not found:
             raise MotorError("USB는 연결됐지만 모터가 하나도 응답하지 않아요. 로봇 전원(어댑터, 스위치)을 확인하세요")
-        if found != MODELS:
-            raise MotorError(f"모터 구성이 달라요. 응답한 모터 {{ID: 모델}}: {found}, 필요한 구성: {MODELS}")
+        if found != self.models:
+            raise MotorError(f"모터 구성이 달라요. 응답한 모터 {{ID: 모델}}: {found}, 필요한 구성: {self.models}")
+        self.check()
+
+    def check(self):
         homing, drive = self.get("Homing_Offset"), self.get("Drive_Mode")
         if any(homing.values()) or any(v & 1 for v in drive.values()):        # 영점 이동 / 방향 반전: 각도 변환이 틀림
             raise MotorError(f"모터 영점이나 방향이 공장 기본값이 아니라 각도를 믿을 수 없어요: Homing_Offset {homing}, Drive_Mode {drive}")

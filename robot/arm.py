@@ -106,10 +106,11 @@ class Arm:
         r = self.r
         return self.joints(), float((self.motors.read()[1] - r["gripper_closed_pct"]) / (r["gripper_open_pct"] - r["gripper_closed_pct"]))
 
-    def servo(self, control, seconds, center, radius):
+    def servo(self, control, seconds, center, radius, patient=False):
         """control(관절, 그리퍼) -> (관절 목표, 그리퍼 목표) 또는 None(끝)을 주기마다 실행. 반환: 멈춘 이유 또는 None.
 
-        run과 같은 안전 한계에 더해, 테이블 / 자기 충돌 / center에서 옆으로 radius를 넘는 명령은 보내지 않고 제자리 유지."""
+        run과 같은 안전 한계에 더해, 테이블 / 자기 충돌 / center에서 옆으로 radius를 넘는 명령은 보내지 않고 제자리 유지.
+        patient = 금지된 쪽으로 계속 가려고 해도 멈추지 않고 기다림 (사람이 조종할 때)."""
         dq, dg = self.mo["max_joint_vel"] * self.dt, self.mo["max_gripper_rate"] * self.dt
         last, bad, blocked, self.stop, self._t = self.start(), 0, 0, False, None
         old = signal.signal(signal.SIGINT, lambda *_: setattr(self, "stop", True))
@@ -132,7 +133,7 @@ class Arm:
                 off0, off = (np.linalg.norm(self.kin.fk(v)[0][:2] - center) for v in (last, new))
                 if hit or (z < self.mo["table_clear"] and z <= z0) or (off > radius and off >= off0):
                     blocked += 1
-                    if blocked > self.mo["hz"]:
+                    if blocked > self.mo["hz"] and not patient:
                         return self.halt("모델이 1초 넘게 금지된 쪽으로 가려고 함 ("
                                          + ("그릇에 부딪힘" if hit and "bowl" in hit else "로봇끼리 부딪힘" if hit else "테이블에 닿음" if z < self.mo["table_clear"] else "블럭에서 너무 멀어짐") + ")")
                 else:

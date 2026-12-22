@@ -13,6 +13,8 @@ overview 카메라로 큐브를 찾아 OMX 로봇 팔을 그 위로 옮기는 �
 | `./collect.py ~/air-final-dataset -n 500` | 시뮬 집기 시연을 모아 LeRobot 데이터셋으로 저장 | 필요 없음 |
 | `./train.py ~/air-final-dataset --out models/grasp_wrist` | grasp 모델 학습 (실시간 그래프: http://127.0.0.1:8766) | 필요 없음 |
 | `./evaluate.py models/grasp_w1` | 시뮬에서 집기 성공률 측정 | 필요 없음 |
+| `./goto.py --dataset` | 실물 시연 모으기: 블럭 위까지 자동, 집기는 리더암으로 조종하며 녹화 (`~/air-real-dataset`) | 필요 (리더암도) |
+| `./record.py ~/air-real-dataset --to ~/air-real-lerobot` | 찍은 시연을 LeRobot 데이터셋으로 변환 | 필요 없음 |
 | `./goto.py --sim` | MuJoCo 창에서 실행 | 필요 없음 |
 | `./goto.py` | 실물 이동. `block` = 큐브 윗면 9 cm 위, 3 cm 앞으로, `grasp` = 학습된 모델로 집기, `bowl` = 그릇 테두리 8 cm 위로 | 움직임 |
 
