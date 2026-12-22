@@ -10,3 +10,6 @@ data/
 models/grasp_wrist*/
 # 다른 서버에서 학습한 모델 (올리지 않음)
 models/final_model/
+# 허깅페이스에서 받는 모델
+models/grasp_w2/
+models/grasp_w3/

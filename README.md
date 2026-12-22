@@ -12,7 +12,7 @@ overview 카메라로 큐브를 찾아 OMX 로봇 팔을 그 위로 옮기는 �
 | `./gen.py -n 5 --video ~/a.mp4` | `sim.yaml` 설정으로 시뮬 집기 시연을 만들어 `data/`에 저장 | 필요 없음 |
 | `./collect.py ~/air-final-dataset -n 500` | 시뮬 집기 시연을 모아 LeRobot 데이터셋으로 저장 | 필요 없음 |
 | `./train.py ~/air-final-dataset --out models/grasp_wrist` | grasp 모델 학습 (실시간 그래프: http://127.0.0.1:8766) | 필요 없음 |
-| `./evaluate.py models/grasp_w1` | 시뮬에서 집기 성공률 측정 | 필요 없음 |
+| `./evaluate.py models/grasp_w3` | 시뮬에서 집기 성공률 측정 | 필요 없음 |
 | `./goto.py --dataset` | 실물 시연 모으기: 블럭 위까지 자동, 집기는 리더암으로 조종하며 녹화 (`~/air-real-dataset`) | 필요 (리더암도) |
 | `./record.py ~/air-real-dataset --to ~/air-real-lerobot` | 찍은 시연을 LeRobot 데이터셋으로 변환 | 필요 없음 |
 | `./goto.py --sim` | MuJoCo 창에서 실행 | 필요 없음 |
@@ -21,7 +21,7 @@ overview 카메라로 큐브를 찾아 OMX 로봇 팔을 그 위로 옮기는 �
 - `config.yaml`: 카메라, 보정 결과, 로봇, 속도, 안전 간격, 큐브. `marker.yaml`: 마커 위치
 - 좌표: 원점 = 베이스 중심의 테이블 윗면, +x 로봇 정면, +y 로봇 왼쪽, +z 위
 - 설치: `./setup.sh` (PC와 Jetson 공용)
-- `policy.py`: grasp 모델 실행. `models/grasp_w1/`: LeRobot ACT 체크포인트 (손목 카메라만 사용, 시뮬 데이터로만 학습, 약 200 MB). `models/grasp_v3/`는 이전 모델 (지금 코드에서는 안 씀)
+- `policy.py`: grasp 모델 실행. 기본 모델 `models/grasp_w3/`는 저장소에 없고 `setup.sh`가 허깅페이스(비공개, 먼저 `.venv/bin/hf auth login`)에서 받음. 로그인 없이 쓰려면 `config.yaml`의 `policy.path`를 저장소에 든 `models/grasp_w1`로 바꿀 것. 둘 다 LeRobot ACT 체크포인트 (손목 카메라만 사용, 시뮬 데이터로만 학습, 약 200 MB). `models/grasp_v3/`는 이전 모델 (지금 코드에서는 안 씀)
 - 학습: `collect.py` (시뮬 데이터 만들기) -> `train.py` (학습, 그래프는 `watch.py`) -> `evaluate.py` (시뮬 성공률)
 - `grasp`를 실행하면 모델이 본 화면이 `out/grasp_first.png`, `out/grasp.mp4`에 남음
 - `robot/model/`: ROBOTIS open_manipulator의 OMX 모델 (LICENSE.ROBOTIS)
@@ -54,5 +54,5 @@ git clone https://github.com/jaehaha/air-tmp.git && cd air-tmp
 - 포트 권한 오류: `sudo usermod -aG dialout,video $USER` 후 다시 로그인
 
 ## 현재 한계
-- `grasp` 모델은 시뮬 데이터로만 학습함 (시뮬 성공률 78%, 300회). 실물에서는 블럭까지 다가가지만 쥐다가 놓친 기록이 있음
+- `grasp` 모델은 시뮬 데이터로만 학습함 (시뮬 성공률: grasp_w3 90%, 600회 / grasp_w1 78%, 300회). grasp_w3는 실물에서 아직 시험하지 않음. grasp_w1은 실물에서 블럭까지 다가가지만 쥐다가 놓친 기록이 있음
 - 충돌 검사는 테이블, 로봇 자신, 찾은 그릇만 앎. 카메라 거치대와 전선은 모름

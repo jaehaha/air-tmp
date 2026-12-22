@@ -33,7 +33,28 @@ else
     pip --no-deps lerobot==0.5.1
 fi
 
-echo "== 4. 확인"
+echo "== 4. grasp 모델 (config.yaml의 policy.path)"
+.venv/bin/python - <<'P' || exit 1
+import sys
+from pathlib import Path
+from robot import config
+d = Path(config.load()["policy"]["path"])
+if (d / "model.safetensors").exists():
+    sys.exit(print(f"{d} 있음"))
+from huggingface_hub import HfApi, snapshot_download
+try:                                       # 로그인한 계정의 omx-grasp-w3 같은 저장소 (비공개)
+    repo = f"{HfApi().whoami()['name']}/omx-{d.name.replace('_', '-')}"
+    print(f"{repo} 받는 중 (약 200 MB)")
+    snapshot_download(repo, local_dir=d)
+except Exception as e:
+    sys.exit(f"[실패] {d} 모델을 받지 못했어요: {str(e).splitlines()[0]}\n"
+             "  .venv/bin/hf auth login 으로 로그인한 뒤 ./setup.sh를 다시 실행하세요\n"
+             "  또는 config.yaml의 policy.path를 models/grasp_w1 (저장소에 들어 있는 모델)로 바꾸세요")
+P
+m=$(.venv/bin/python -c 'from robot import config; print(config.load()["policy"]["path"])')
+[ ! -f "$m/model.sha256" ] || (cd "$m" && sha256sum -c model.sha256)
+
+echo "== 5. 확인"
 .venv/bin/python - <<'P' || { echo "[실패] 위 오류를 확인하세요. README의 'Jetson 문제 해결' 참고"; exit 1; }
 import time
 import numpy as np
