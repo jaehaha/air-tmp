@@ -51,6 +51,10 @@ leader:                          # 리더암 (goto.py --dataset). 관절은 팔�
   port: /dev/ttyACM1             # USB를 다시 꽂으면 번호가 바뀔 수 있음. ls -l /dev/serial/by-id/의 이름으로 적으면 안 바뀜
   spring_mA: 100                 # 그리퍼 손잡이가 스스로 펴지는 힘
 
+demo:                            # goto.py --demo
+  empty: 0.05                    # 집고 올라온 뒤 그리퍼 값이 이보다 작으면 (끝까지 닫힘) 빈손으로 봄. 0 = 이 판단을 끔
+  delay_s: 2                     # 새로 놓은 블럭을 찾은 뒤 움직이기 전에 기다리는 시간 (손을 뺄 시간)
+
 dataset:                         # goto.py --dataset
   timeout_s: 60                  # 시연 하나의 최대 길이
 

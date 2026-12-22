@@ -4,6 +4,7 @@ __doc__ = """베이스 기준 좌표를 입력하면 충돌 없는 경로를 계
 
     ./goto.py                 실물 로봇. 명령을 입력하면 확인 없이 바로 움직임 (켤 때 좌표와 토크만 y로 확인)
     ./goto.py --sim           MuJoCo 창에서 실행 (로봇 불필요)
+    ./goto.py --demo          start를 입력하면 블럭 집기 -> 그릇에 넣기를 계속 반복 (Ctrl-C = 정지)
     ./goto.py --dataset       실물 시연 모으기: block까지 자동으로 가고, 리더암으로 집는 것을 ~/air-real-dataset에 녹화 (--dataset 폴더)
     ./goto.py --release       실물의 토크 풀기 (팔이 처지니 손으로 받칠 것)
     ./goto.py --watch         실물의 관절 각도와 좌표를 계속 표시 (읽기 전용, 팔을 손으로 움직이며 확인)
@@ -23,6 +24,8 @@ TCP는 두 손가락 사이의 잡는 점이고 (손끝은 그보다 약 17 mm �
 이동 중 Ctrl-C = 그 자리에 정지. 설정은 config.yaml.
 충돌 검사 대상은 테이블, 로봇 자신, 카메라로 찾은 그릇입니다. 큐브, 카메라 거치대 같은 물건은 모릅니다."""
 import argparse
+import contextlib
+import io
 import os
 import select
 import sys
@@ -139,7 +142,7 @@ def go_bowl(arm):
             turn[deg] = np.abs(r.q - q).max()
     if not turn:
         raise PlanError("그릇이 너무 멀거나 가까워 닿을 수 없어요. 그릇을 옮기세요")
-    go(arm, target, None, sorted(turn, key=turn.get))
+    return go(arm, target, None, sorted(turn, key=turn.get))
 
 
 def go_above(arm, c, tilt):
@@ -207,6 +210,7 @@ def grasp(arm, k):
         print(describe(arm.kin, arm.joints()))
         print(f"[정지] {why}" if why else f"들어 올렸어요. 그리퍼는 닫은 채예요 (그리퍼 {arm.state()[1]:.2f}, 0이면 완전히 닫힘). 열려면 open")
         print(f"녹화: {out / 'grasp.mp4'}")
+        return not why
     except policy.PolicyError as e:
         raise PlanError(str(e)) from e
     finally:
@@ -244,6 +248,7 @@ def set_grip(arm, g):
     why = arm.run([("그리퍼", np.repeat(q[None], arm.mo["hz"] // 2, 0))], grip=g)
     if why:
         print(f"[정지] {why}")
+    return not why
 
 
 def enter_pressed():
@@ -330,6 +335,106 @@ def collect(arm, leader, folder):
                 return
 
 
+class Stopped(Exception):
+    """Ctrl-C로 멈춤."""
+
+
+class Failed(Exception):
+    """이번 시도 실패. 홈으로 갔다가 다시 시도."""
+
+
+def done(arm, ok, what):
+    if arm.stop:
+        raise Stopped
+    if not ok:
+        raise Failed(what)
+
+
+def table_cubes(arm):
+    """조용히 카메라를 보고, 그릇 안에 넣은 것을 뺀 블럭 목록."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        cubes, _ = look(arm)
+    near = arm.cfg["bowl"]["top_diameter"] / 2 + 0.03               # 그릇이 팔에 가려 안 보이면 안의 블럭이 조금 밀려 보임
+    return [c for c in cubes if arm.bowl is None or np.hypot(c.x - arm.bowl.x, c.y - arm.bowl.y) > near]
+
+
+def demo_home(arm):
+    """홈으로 (이미 홈이면 그대로). 실패한 자리가 테이블에 가까우면 먼저 올림."""
+    if np.abs(arm.joints() - arm.r["home"]).max() > 0.1:
+        off_table(arm)
+        if arm.stop or not go(arm, None, None):
+            raise Stopped                                           # 홈으로도 못 가면 (걸림 등) 더 움직이지 않음
+
+
+def wait_scene(arm):
+    """블럭과 그릇이 보일 때까지 기다림. 안 보이면 팔이 가린 것일 수 있어 홈으로 비킴. 반환: 블럭 목록."""
+    cubes = table_cubes(arm)
+    if cubes and arm.bowl:
+        return cubes
+    demo_home(arm)
+    said, last = None, None
+    while True:
+        cubes = table_cubes(arm)
+        if cubes and arm.bowl:
+            # 사람이 놓는 중일 수 있어, 같은 자리에 가만히 있는 것을 확인하고 잠시 뒤에 출발
+            if last is not None and len(last) == len(cubes) and all(np.hypot(a.x - b.x, a.y - b.y) < 0.005 for a, b in zip(last, cubes)):
+                if said:
+                    print(f"블럭을 찾았어요. {arm.cfg['demo']['delay_s']}초 뒤에 움직여요. 손을 빼세요", flush=True)
+                    time.sleep(arm.cfg["demo"]["delay_s"])
+                return cubes
+            last = cubes
+        else:
+            last, msg = None, "그릇을 찾지 못했어요. 기다리는 중" if cubes else "블럭이 없어요. 놓으면 다시 시작해요"
+            if msg != said:
+                print(f"{msg} (Ctrl-C = 정지)", flush=True)
+                said = msg
+        time.sleep(0.5)
+
+
+def demo_once(arm, fails):
+    """블럭 하나를 집어 그릇에 넣음. 실패하면 Failed 또는 PlanError."""
+    if abs(arm.grip - GRIP_OPEN) > 0.02:
+        off_table(arm)
+        done(arm, set_grip(arm, GRIP_OPEN), "그리퍼를 열지 못함")
+    cubes = wait_scene(arm)
+    c = cubes[fails // 2 % len(cubes)]                              # 같은 블럭을 두 번 실패하면 다음 블럭
+    print(f"블럭 ({c.x * 1000:.0f}, {c.y * 1000:.0f}) mm")
+    go_above(arm, c, int(arm.cfg["cube"]["tilt_deg"]))
+    done(arm, arm.cube is not None, "블럭 위로 가지 못함")
+    done(arm, grasp(arm, 0), "집는 동작이 끝나지 않음")
+    if arm.state()[1] < arm.cfg["demo"]["empty"]:
+        raise Failed("그리퍼가 끝까지 닫힘 (빈손)")
+    done(arm, go_bowl(arm), "그릇 위로 가지 못함")
+    done(arm, set_grip(arm, GRIP_OPEN), "그리퍼를 열지 못함")
+    now = table_cubes(arm)
+    if len(now) >= len(cubes) or any(np.hypot(b.x - c.x, b.y - c.y) < 0.03 for b in now):
+        raise Failed("블럭이 아직 테이블에 있음")
+
+
+def demo(arm):
+    """start 뒤 홈으로 한 번 가고, 블럭 집기 -> 그릇에 넣기를 Ctrl-C까지 반복. 실패하면 홈으로 갔다가 다시."""
+    ok = bad = fails = 0
+    try:
+        demo_home(arm)
+        while True:
+            print(f"\n=== {ok + bad + 1}번째 시도 (성공 {ok}, 실패 {bad}) ===", flush=True)
+            try:
+                demo_once(arm, fails)
+                ok, fails = ok + 1, 0
+                print("[성공] 그릇에 넣었어요")
+            except (Failed, PlanError) as e:
+                if arm.stop:
+                    raise Stopped from e
+                bad, fails = bad + 1, fails + 1
+                print(f"[실패] {e}. 홈으로 갔다가 다시 해요", flush=True)
+                demo_home(arm)
+                time.sleep(0.5)
+    except (Stopped, KeyboardInterrupt):
+        print(f"\n멈췄어요 (성공 {ok}, 실패 {bad}). 팔은 그 자리에 있어요")
+    except PlanError as e:                                          # 홈으로 가는 경로가 없음
+        print(f"\n[정지] 홈으로 갈 수 없어요: {e} (성공 {ok}, 실패 {bad})")
+
+
 def command(arm, line, cube):
     """한 줄 실행. False = 종료."""
     w = line.replace(",", " ").lower().split()
@@ -370,9 +475,12 @@ def main():
     ap.add_argument("--watch", action="store_true", help="실물 관절 값을 읽기만 해서 표시")
     ap.add_argument("--release", action="store_true", help="실물의 토크 풀기")
     ap.add_argument("--dataset", nargs="?", const="~/air-real-dataset", metavar="폴더", help="리더암으로 시연을 모음 (기본 폴더: ~/air-real-dataset)")
+    ap.add_argument("--demo", action="store_true", help="start를 입력하면 블럭을 집어 그릇에 넣기를 계속 반복")
     a = ap.parse_args()
     if a.sim and (a.watch or a.release):
         ap.error("--watch와 --release는 실물에서만 써요")
+    if a.demo and a.dataset:
+        ap.error("--demo와 --dataset은 같이 쓸 수 없어요")
     motors = leader = None
     try:
         cfg = config.load()
@@ -393,6 +501,8 @@ def main():
             try:
                 load_model(arm)             # 토크를 켜기 전에 미리
             except policy.PolicyError as e:
+                if a.demo:
+                    sys.exit(f"[중단] {e}")
                 print(f"[참고] {e}\n  grasp 외의 기능은 쓸 수 있어요")
         print(f"[{'시뮬레이터 (MuJoCo)' if a.sim else '실물 로봇'}]")
         if a.sim:
@@ -410,6 +520,13 @@ def main():
         while True:
             x, y, z = arm.tcp() * 1000
             try:
+                if a.demo:
+                    line = input("\nstart = 반복 시작 (바로 움직임), home / open / where 같은 명령도 가능, q = 끝 > ").strip()
+                    if line.lower() == "start":
+                        demo(arm)
+                    elif not command(arm, line, cfg["cube"]):
+                        break
+                    continue
                 if not command(arm, input(f"\n[현재 {x:.0f} {y:.0f} {z:.0f}] 좌표 x y z [yaw] mm "
                                           "(block/grasp/bowl/home/open/close/where/release/q) > "), cfg["cube"]):
                     break
