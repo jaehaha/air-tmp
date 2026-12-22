@@ -1,0 +1,24 @@
+# Jetson (aarch64). torch, torchvision, lerobot은 setup.sh가 따로 설치함.
+# lerobot 0.5.1의 의존성 중 추론에 쓰는 것만. 나머지(pynput -> evdev 등)는 Jetson에서 컴파일이 필요해 뺌
+numpy==2.2.6
+opencv-python-headless==4.13.0.92
+pyyaml
+mujoco==4.1.0
+glfw==2.11.1
+dynamixel-sdk==3.8.4
+safetensors==0.8.0
+accelerate>=1.10,<2
+av>=15,<16
+datasets>=4,<5
+deepdiff>=7.0.1,<9
+diffusers>=0.27.2,<0.36
+draccus==0.10.0
+einops>=0.8,<0.9
+gymnasium>=1.1.1,<2
+huggingface-hub>=1,<2
+imageio>=2.34,<3
+jsonlines>=4,<5
+packaging>=24.2,<26
+pyserial>=3.5,<4
+setuptools>=71,<81
+termcolor>=2.4,<4

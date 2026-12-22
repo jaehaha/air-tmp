@@ -1,0 +1,3 @@
+grasp_v3 eval policy = server run, best checkpoint (step val_l1: 52500 0.07037172157831524)
+copied from checkpoints/act/remote/grasp_v3/best on 2026-12-15 02:13:11
+the LAST step is at checkpoints/act/remote/grasp_v3/ (top-level files); logs: checkpoints/act/remote/runs/grasp_v3/train_log.jsonl

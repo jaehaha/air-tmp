@@ -1,0 +1,50 @@
+# air-tmp
+
+overview 카메라로 큐브를 찾아 OMX 로봇 팔을 그 위로 옮기는 프로그램. 다른 저장소에 의존하지 않음.
+
+| 실행 | 하는 일 | 로봇 |
+|---|---|---|
+| `./calib.py` / `--save` | 마커로 카메라 위치 보정 (검사 / `config.yaml`에 저장) | 안 움직임 |
+| `./detect.py` | 큐브와 그릇 좌표 출력, `out/detect.png` 저장 | 안 움직임 |
+| `./goto.py --watch` | 관절 각도와 좌표를 계속 표시 | 읽기만 |
+| `./goto.py --release` | 토크 풀기 (팔을 받치고) | 처짐 |
+| `./goto.py --sim` | MuJoCo 창에서 실행 | 필요 없음 |
+| `./goto.py` | 실물 이동. `block` = 큐브 윗면 6 cm 위로, `grasp` = 학습된 모델로 집기, `bowl` = 그릇 테두리 8 cm 위로 | 움직임 |
+
+- `config.yaml`: 카메라, 보정 결과, 로봇, 속도, 안전 간격, 큐브. `marker.yaml`: 마커 위치
+- 좌표: 원점 = 베이스 중심의 테이블 윗면, +x 로봇 정면, +y 로봇 왼쪽, +z 위
+- 설치: `./setup.sh` (PC와 Jetson 공용)
+- `policy.py`: grasp 모델 실행. `models/grasp_v3/`: LeRobot ACT 체크포인트 (시뮬 데이터로만 학습, 약 200 MB)
+- `grasp`를 실행하면 모델이 본 화면이 `out/grasp_first.png`, `out/grasp.mp4`에 남음
+- `robot/model/`: ROBOTIS open_manipulator의 OMX 모델 (LICENSE.ROBOTIS)
+
+## Jetson Orin에서 실행
+
+**JetPack 7.2 이상을 권장.** 아래 절차는 x86 PC에서만 시험했고 Orin 실물에서는 아직 확인하지 않음.
+
+```bash
+sudo apt update && sudo apt install -y git curl libegl1 libgl1 v4l-utils ffmpeg
+git clone https://github.com/jaehaha/air-tmp.git && cd air-tmp
+./setup.sh                 # 마지막 줄에서 모델 실행 장치(cuda / cpu)와 추론 시간 확인
+```
+
+1. 로봇 USB와 카메라 2대를 연결. `v4l2-ctl --list-devices`로 번호를 보고 `ffplay /dev/video0`으로 어느 카메라인지 확인한 뒤 `config.yaml`의 `overview.device`, `wrist.device`를 맞춤
+2. 카메라나 로봇을 옮겼으면 마커를 놓고 `./calib.py`, 맞으면 `./calib.py --save`
+3. `./detect.py`로 블럭과 그릇 확인 (`out/detect.png`)
+4. `./goto.py --watch`로 관절 값 확인 후 `./goto.py`
+
+| JetPack | torch | 모델 실행 |
+|---|---|---|
+| 7.2 이상 (R39, CUDA 13.2) | 2.12.1+cu132 | GPU |
+| 6.x (R36, CUDA 12.6) | 2.10.0+cu126 | CPU일 가능성이 큼 (Python 3.12용 Orin 빌드가 없음) |
+
+`calib.py`, `detect.py`, `goto.py`의 이동 명령은 GPU가 필요 없음. 모델을 쓰는 `grasp`만 해당.
+
+### Jetson 문제 해결
+- `import torch`에서 `libcudss`, `libnvpl` 오류 (JetPack 7.2): `sudo apt install -y nvpl libcudss0-cuda-13` 후 `./setup.sh` 재실행
+- `/dev/video2 영상이 끊겼어요`: 두 카메라가 같은 USB 허브를 써서 대역폭이 모자람 (`sudo dmesg | grep bandwidth`). 다른 USB 컨트롤러의 포트로 옮김. Jetson 개발 키트는 USB-A 포트끼리 내부 허브를 공유할 수 있으니 USB-C 포트도 시도
+- 포트 권한 오류: `sudo usermod -aG dialout,video $USER` 후 다시 로그인
+
+## 현재 한계
+- `grasp` 모델은 시뮬 카메라로만 학습해 **실물에서는 집지 못할 가능성이 큼** (실제 손목 카메라 각도의 시뮬에서 66회 중 0회 성공)
+- 충돌 검사는 테이블, 로봇 자신, 찾은 그릇만 앎. 카메라 거치대와 전선은 모름
