@@ -145,11 +145,18 @@ class Grasp:
         self.act, self.cam, self.arm, self.pc, self.log = act, cam, arm, pc, log
         self.plan, self.i, self.n_closed, self.script, self.k = [], 0, 0, None, 0
         self.prev, self.on_lift = None, on_lift                      # on_lift(끝 관절) = 들어 올리기 시작할 때 부름
+        self.wait, self.hold, self.n_pred = round(pc.get("wait_s", 0) * arm.mo["hz"]), 0, 0      # --debug: 예측한 뒤 기다릴 주기 수, 남은 수, 예측 횟수
         self.sub = max(1, round(arm.mo["hz"] / pc["hz"]))              # 모델 한 스텝을 모터 명령 몇 번에 나눠 보낼지
         self.j, self.a0, self.a1 = self.sub, None, None                 # 지금 나눠 보내는 스텝: 몇 번째, 시작, 끝
 
     def predict(self, q, grip):
         self.plan, self.i = self.act.chunk(self.cam.get()[..., ::-1], np.append(q, grip)), 0
+        if self.wait:
+            self.hold, self.n_pred = self.wait, self.n_pred + 1
+            end = self.plan[min(self.act.n, len(self.plan)) - 1]
+            print(f"  [debug] 추론 {self.n_pred}: TCP ({', '.join(f'{v * 1000:.0f}' for v in self.arm.kin.fk(q)[0])}) -> "
+                  f"({', '.join(f'{v * 1000:.0f}' for v in self.arm.kin.fk(end[:5])[0])}) mm, 그리퍼 {grip:.2f} -> {end[5]:.2f}. "
+                  f"{self.wait / self.arm.mo['hz']:.1f}초 뒤 실행", flush=True)
         return self.plan
 
     def picture(self):
@@ -187,6 +194,9 @@ class Grasp:
         if self.j >= self.sub:
             if self.i >= min(self.act.n, len(self.plan)):
                 self.predict(q, grip)
+            if self.hold:                                               # --debug: 마지막 명령 그대로 기다림
+                self.hold -= 1
+                return self.arm.start(), self.arm.grip
             self.a0 = np.append(self.arm.start(), self.arm.grip) if self.a1 is None else self.a1
             self.a1, self.i, self.j = self.plan[self.i], self.i + 1, 0
         self.j += 1

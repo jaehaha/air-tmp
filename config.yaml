@@ -27,6 +27,7 @@ policy:                          # goto.py의 grasp
   path: models/grasp_w2          # LeRobot ACT 체크포인트. 손목 카메라만 사용, 시뮬 데이터(collect.py)로만 학습
   n_action: 60                   # 2초(60스텝)를 예측해 앞의 이만큼 쓰고 다시 예측. grasp_w1의 시뮬 성공률: 60 = 78%, 30 = 70%, 15 = 32%
   hz: 10                         # 모델 동작을 1초에 몇 스텝 진행할지. 학습은 30이라 10이면 3배 느림. 모터에는 motion.hz로 중간값을 채워 보냄
+  debug_wait_s: 1.0              # goto.py --debug: 모델이 예측한 뒤 움직이기 전에 기다리는 시간
   timeout_s: 45                  # hz를 낮추면 그만큼 늘려야 함 (30Hz에서 한 번 집는 데 7초쯤)
   radius: [0.14, 0.285]          # 학습한 블럭 거리 (베이스 중심에서). 벗어나면 [주의]만 표시
   max_offset: 0.09               # TCP가 블럭에서 옆으로 이보다 멀어지면 막음

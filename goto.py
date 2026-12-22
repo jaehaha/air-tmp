@@ -5,6 +5,7 @@ __doc__ = """베이스 기준 좌표를 입력하면 충돌 없는 경로를 계
     ./goto.py                 실물 로봇. 명령을 입력하면 확인 없이 바로 움직임 (켤 때 좌표와 토크만 y로 확인)
     ./goto.py --sim           MuJoCo 창에서 실행 (로봇 불필요)
     ./goto.py --demo          start를 입력하면 블럭 집기 -> 그릇에 넣기를 계속 반복 (Ctrl-C = 정지)
+    ./goto.py --debug         grasp에서 모델이 예측할 때마다 내용을 표시하고 1초 기다린 뒤 움직임 (--demo, --sim과 같이 쓸 수 있음)
     ./goto.py --dataset       실물 시연 모으기: block까지 자동으로 가고, 리더암으로 집는 것을 ~/air-real-dataset에 녹화 (--dataset 폴더)
     ./goto.py --release       실물의 토크 풀기 (팔이 처지니 손으로 받칠 것)
     ./goto.py --watch         실물의 관절 각도와 좌표를 계속 표시 (읽기 전용, 팔을 손으로 움직이며 확인)
@@ -610,6 +611,7 @@ def main():
     ap.add_argument("--release", action="store_true", help="실물의 토크 풀기")
     ap.add_argument("--dataset", nargs="?", const="~/air-real-dataset", metavar="폴더", help="리더암으로 시연을 모음 (기본 폴더: ~/air-real-dataset)")
     ap.add_argument("--demo", action="store_true", help="start를 입력하면 블럭을 집어 그릇에 넣기를 계속 반복")
+    ap.add_argument("--debug", action="store_true", help="모델이 예측할 때마다 표시하고 기다린 뒤 움직임 (config.yaml의 policy.debug_wait_s)")
     a = ap.parse_args()
     if a.sim and (a.watch or a.release):
         ap.error("--watch와 --release는 실물에서만 써요")
@@ -618,6 +620,10 @@ def main():
     motors = leader = arm = None
     try:
         cfg = config.load()
+        if a.debug:                         # 기다리는 만큼 제한 시간도 늘림
+            pc = cfg["policy"]
+            pc["wait_s"] = pc["debug_wait_s"]
+            pc["timeout_s"] *= 1 + pc["wait_s"] * pc["hz"] / pc["n_action"]
         motors = SimMotors(cfg) if a.sim else OmxMotors(cfg["robot"]["port"])
         arm = Arm(cfg, motors)
         arm.cfg, arm.cube, arm.act = cfg, None, None                    # 위에 가 있는 블럭, 불러온 모델
