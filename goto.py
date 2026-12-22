@@ -205,8 +205,7 @@ def grasp(arm, k):
         except (policy.PolicyError, PlanError) as e:
             why = str(e)
         print(describe(arm.kin, arm.joints()))
-        result = {"held": "집기 성공 (그리퍼 위치로 판단)", "dropped": "들어 올리다 놓쳤어요", "missed": "못 집었어요"}
-        print(f"[정지] {why}" if why else result[ctl.result])
+        print(f"[정지] {why}" if why else f"들어 올렸어요. 그리퍼는 닫은 채예요 (그리퍼 {arm.state()[1]:.2f}, 0이면 완전히 닫힘). 열려면 open")
         print(f"녹화: {out / 'grasp.mp4'}")
     except policy.PolicyError as e:
         raise PlanError(str(e)) from e

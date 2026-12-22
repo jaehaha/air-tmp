@@ -139,12 +139,12 @@ class WristCamera:
 
 
 class Grasp:
-    """arm.servo에 넘기는 제어기: 모델 -> 닫힘 확인 -> 정해진 동작으로 들어 올림 (못 쥐었으면 열고 올라감)."""
+    """arm.servo에 넘기는 제어기: 모델 -> 다 닫으면 닫은 채로 정해진 동작으로 들어 올림 (쥐었는지는 판단하지 않음)."""
 
     def __init__(self, act, cam, arm, pc, log=None):
         self.act, self.cam, self.arm, self.pc, self.log = act, cam, arm, pc, log
         self.plan, self.i, self.n_closed, self.script, self.k = [], 0, 0, None, 0
-        self.prev, self.result = None, None
+        self.prev = None
         self.sub = max(1, round(arm.mo["hz"] / pc["hz"]))              # 모델 한 스텝을 모터 명령 몇 번에 나눠 보낼지
         self.j, self.a0, self.a1 = self.sub, None, None                 # 지금 나눠 보내는 스텝: 몇 번째, 시작, 끝
 
@@ -170,15 +170,9 @@ class Grasp:
         still = self.prev is not None and abs(grip - self.prev) * self.arm.mo["hz"] < 0.05
         self.prev, self.k = grip, self.k + 1
         if self.script is None and self.n_closed >= self.pc["closed_steps"] and still:
-            lo, hi = self.pc["held_range"]
-            held = lo < grip <= hi
-            print(f"  {'큐브를 쥔 것 같아요. 들어 올림' if held else '빈손이거나 잘못 쥐었어요. 열고 올라감'} (그리퍼 {grip:.2f})", flush=True)
-            up = self.arm.start()
-            path = self._rise(up, self.pc["lift" if held else "retreat"])
-            wait = [] if held else [(up, 0.5)] * (self.arm.mo["hz"] // 2)
-            self.script = wait + [(p, 0.0 if held else 0.5) for p in path]
-            self.script += [self.script[-1]] * (self.arm.mo["hz"] // 2)
-            self.result = "held" if held else "missed"
+            print(f"  다 닫았어요. 들어 올림 (그리퍼 {grip:.2f})", flush=True)
+            path = self._rise(self.arm.start(), self.pc["lift"])
+            self.script = [(p, 0.0) for p in path] + [(path[-1], 0.0)] * (self.arm.mo["hz"] // 2)
         if self.log and self.k % 3 == 1:
             try:
                 self.log.write(self.picture())
@@ -186,8 +180,6 @@ class Grasp:
                 pass
         if self.script is not None:
             if not self.script:
-                if self.result == "held" and not self.pc["held_range"][0] < grip:
-                    self.result = "dropped"
                 return None
             return self.script.pop(0)
         if self.j >= self.sub:
