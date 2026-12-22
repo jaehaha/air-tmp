@@ -167,7 +167,7 @@ class Grasp:
         """수직으로 들어 올리는 경로. 팔이 거의 다 뻗어 못 올라가면 높이를 줄임."""
         for h in (height, height * 2 / 3, height / 3):
             try:
-                return self.arm.planner.line_seg(q, self.arm.kin.fk(q)[0] + [0, 0, h])
+                return self.arm.planner.line_seg(q, self.arm.kin.fk(q)[0] + [0, 0, h], self.pc["lift_speed"])
             except PlanError as e:
                 err = e
         raise err

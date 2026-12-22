@@ -1,4 +1,4 @@
-"""goto.py --demo의 미리 계산: 팔이 움직이는 동안 다른 프로세스에서 전역 카메라 촬영, 위치 찾기, IK와 경로 계획을 해 둠.
+"""goto.py --demo / --general의 미리 계산: 팔이 움직이는 동안 다른 프로세스에서 전역 카메라 촬영, 위치 찾기, IK와 경로 계획을 해 둠.
 
 다른 프로세스라 모터 명령 주기가 끊기지 않음. 실패하면 (None 또는 예외) goto.py가 그 자리에서 다시 계산."""
 import contextlib
@@ -46,6 +46,18 @@ def bowl_route(planner, q, grip, pose):
     return planner.kin.fk(pose)[0], *planner.plan_joints(q, pose, grip, "그릇 위로")
 
 
+def bowl_fresh(planner, cfg, q, grip, bowl):
+    """방금 본 그릇으로 자세와 경로를 새로 계산. 반환: 그릇, 자세, 경로, 안 되는 이유 (되면 None)."""
+    if not bowl:
+        return None, None, None, "그릇을 찾지 못했어요"
+    planner.col.set_bowl(bowl.x, bowl.y)
+    try:
+        pose = bowl_pose(planner, cfg, bowl.x, bowl.y)
+        return bowl, pose, bowl_route(planner, q, grip, pose), None
+    except PlanError as e:
+        return bowl, None, None, str(e)
+
+
 # ---------------------------------------------------------------- 다른 프로세스에서 실행
 def _init(cfg):
     global CFG, PLANNER
@@ -66,6 +78,21 @@ def _look(scene):
 def _bowl(q, bowl, pose):
     PLANNER.col.set_bowl(bowl.x, bowl.y)
     return bowl_route(PLANNER, q, 0.0, pose)
+
+
+def _fresh(q, scene):
+    return bowl_fresh(PLANNER, CFG, q, 0.0, _look(scene)[1])
+
+
+def _retry(q, grip, scene, bowl, general, fails, tilt):
+    import detect
+    cubes, seen = _look(scene)
+    bowl = seen if general and seen else bowl
+    cubes = [c for c in cubes if not detect.in_bowl(c, bowl, CFG["bowl"])]
+    if not cubes:
+        return None
+    k = fails // 2 % len(cubes)
+    return cubes[k], cubes[:k] + cubes[k + 1:], seen, _above(q, grip, bowl, cubes[k].x, cubes[k].y, tilt)
 
 
 def _above(q, grip, bowl, x, y, tilt):
@@ -97,8 +124,16 @@ class Ahead:
     def bowl(self, q, bowl, pose):
         return self._go(_bowl, np.array(q), bowl, pose)
 
+    def fresh(self, q, scene):
+        """그릇을 다시 찾고 그 위까지의 경로를 새로 계산 (--general)."""
+        return self._go(_fresh, np.array(q), scene)
+
     def above(self, q, grip, bowl, x, y, tilt):
         return self._go(_above, np.array(q), grip, bowl, x, y, tilt)
+
+    def retry(self, q, grip, scene, bowl, general, fails, tilt):
+        """실패한 뒤 홈으로 가는 동안: 블럭을 다시 찾고 홈(q)에서 그 위로 가는 경로를 계산. 결과: 블럭, 나머지, 본 그릇, 경로 (없으면 None)."""
+        return self._go(_retry, np.array(q), grip, scene, bowl, general, fails, tilt)
 
     def settle(self):
         """하던 계산이 끝나기를 기다림 (전역 카메라를 두 곳에서 동시에 열지 않게)."""

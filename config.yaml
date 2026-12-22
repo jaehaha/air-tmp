@@ -33,7 +33,9 @@ policy:                          # goto.py의 grasp
   max_offset: 0.09               # TCP가 블럭에서 옆으로 이보다 멀어지면 막음
   closed_steps: 20               # 이만큼 연속으로 닫으라고 하고 그리퍼가 멈추면 들어 올림
   held_range: [0.15, 0.55]       # 시뮬 채점과 시연 녹화의 안내에만 씀 (grasp는 안 씀). 닫은 뒤 그리퍼 위치가 이 사이면 블럭을 쥔 것으로 봄 (0 = 완전히 닫힘 = 빈손)
+  held_model: models/held_v2     # 들어 올린 뒤 손목 영상으로 집었는지 (1 / 0) 판단하는 작은 모델 (held_train.py)
   lift: 0.06                     # 닫은 뒤 들어 올리는 높이
+  lift_speed: 0.0167             # 그때의 속도 [m/s] (다른 수직 이동은 motion.line_speed)
 
 robot:
   port: /dev/serial/by-id/usb-ROBOTIS_OpenRB-150_F4629C6D50323952582E3120FF071C0D-if00

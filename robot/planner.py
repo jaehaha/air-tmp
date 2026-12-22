@@ -79,10 +79,10 @@ class Planner:
         n = self._steps(np.abs(q1 - q0).max() / speed * 1.875)
         return q0 + min_jerk(n)[:, None] * (q1 - q0)
 
-    def line_seg(self, q0, p1):
-        """TCP 직선 이동 (방향 유지)."""
+    def line_seg(self, q0, p1, speed=None):
+        """TCP 직선 이동 (방향 유지). speed [m/s] = 최고 속도 (기본: line_speed)."""
         p0, yaw, tilt, q, out = self.kin.fk(q0)[0], self.kin.yaw(q0), self.kin.tilt(q0), q0, []
-        for s in min_jerk(self._steps(np.linalg.norm(p1 - p0) / self.mo["line_speed"] * 1.875)):
+        for s in min_jerk(self._steps(np.linalg.norm(p1 - p0) / (speed or self.mo["line_speed"]) * 1.875)):
             r = self.kin.ik(p0 + s * (p1 - p0), yaw, q, tilt, restarts=0, pos_tol=2e-5, ang_tol=2e-4)
             if not r.success:
                 raise PlanError("직선 이동 중 팔이 닿지 않는 구간이 있어요")

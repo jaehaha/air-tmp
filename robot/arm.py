@@ -26,6 +26,8 @@ class Arm:
         self.dt = 1 / self.mo["hz"]
         self.bowl = self.bowl_q = None      # 저장한 그릇 위치와 그 위의 관절 자세 (goto.py)
         self.moved, self.bowl_err = 0.0, ""
+        self.general = False                # 그릇을 볼 때마다 새 위치로 바꿈 (goto.py --general)
+        self.held = None                    # 마지막 grasp에서 집었는지 (1 / 0, 모르면 None)
         self.grip = None                    # 그리퍼 명령 (1 열림 .. 0 닫힘)
         self.stop = False
         self._t = None

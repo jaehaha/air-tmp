@@ -4,8 +4,11 @@ __doc__ = """베이스 기준 좌표를 입력하면 충돌 없는 경로를 계
 
     ./goto.py                 실물 로봇. 명령을 입력하면 확인 없이 바로 움직임 (켤 때 좌표와 토크만 y로 확인)
     ./goto.py --sim           MuJoCo 창에서 실행 (로봇 불필요)
-    ./goto.py --demo          start를 입력하면 블럭 집기 -> 그릇에 넣기를 계속 반복 (Ctrl-C = 정지)
-    ./goto.py --debug         grasp에서 모델이 예측할 때마다 내용을 표시하고 1초 기다린 뒤 움직임 (--demo, --sim과 같이 쓸 수 있음)
+    ./goto.py --demo          start를 입력하면 블럭 집기 -> 그릇에 넣기를 계속 반복 (Ctrl-C = 정지).
+                              실패하면 홈으로 가면서 다음 블럭을 찾고 경로를 계산해 바로 이어서 함
+    ./goto.py --general       --demo와 같지만, 블럭을 집을 때마다 그릇을 다시 찾아 그 위치로 감 (그릇을 옮겨도 됨).
+                              그릇이 안 보이면 블럭을 쥔 채 home으로 비켜서 다시 찾음
+    ./goto.py --debug         grasp에서 모델이 예측할 때마다 내용을 표시하고 1초 기다린 뒤 움직임 (--demo, --general, --sim과 같이 쓸 수 있음)
     ./goto.py --dataset       실물 시연 모으기: block까지 자동으로 가고, 리더암으로 집는 것을 ~/air-real-dataset에 녹화 (--dataset 폴더)
     ./goto.py --release       실물의 토크 풀기 (팔이 처지니 손으로 받칠 것)
     ./goto.py --watch         실물의 관절 각도와 좌표를 계속 표시 (읽기 전용, 팔을 손으로 움직이며 확인)
@@ -43,6 +46,7 @@ import numpy as np
 import ahead
 import calib
 import detect
+import held
 import policy
 import record
 from robot import config
@@ -110,13 +114,14 @@ def sim_scene(arm):
 def know_bowl(arm, bowl):
     """처음 찾은 그릇의 위치와 그 위의 관절 자세를 저장 (장애물로도 기억). 그 뒤로는 home처럼 저장한 자세를 그대로 씀.
 
-    저장한 뒤에 다른 곳에서 보이면 바꾸지 않고 arm.moved에 옮겨진 거리만 적어 둠."""
+    저장한 뒤에 다른 곳에서 보이면 바꾸지 않고 arm.moved에 옮겨진 거리만 적어 둠 (--general은 새 위치로 바꿈)."""
     if not bowl:
         return
     if arm.bowl is not None:
         d = np.hypot(bowl.x - arm.bowl.x, bowl.y - arm.bowl.y)
-        arm.moved = d if d > 0.02 else 0.0
-        return
+        if not arm.general or d < 0.01:
+            arm.moved = d if d > 0.02 and not arm.general else 0.0
+            return
     arm.planner.col.set_bowl(bowl.x, bowl.y)
     if isinstance(arm.motors, SimMotors) and os.path.exists(arm.cfg["overview"]["device"]):
         arm.motors.place_bowl(bowl.x, bowl.y)
@@ -212,6 +217,25 @@ def load_model(arm):
     print(f"모델 준비 완료 ({arm.act.dev}, {time.time() - t:.1f}초)")
 
 
+def check_held(arm, cam, out):
+    """손목 영상으로 집었는지 판단해 표시: 1 = 집음, 0 = 빈손. 모델이 없으면 None. 지금은 표시만 하고 동작에는 안 씀."""
+    try:
+        h = held.Held(arm.cfg["policy"]["held_model"])
+    except FileNotFoundError as e:
+        print(f"[참고] {e}")
+        return None
+    p = []
+    for _ in range(5):                                              # 5장의 가운데 값
+        img = cam.get()
+        p.append(h.prob(img))
+        if arm.motors.realtime:
+            time.sleep(0.05)
+    cv2.imwrite(str(out / "held.png"), img)
+    p = float(np.median(p))
+    print(f"집기 확인 (손목 카메라): {int(p >= 0.5)}  ({'집음' if p >= 0.5 else '빈손'}, 집었을 확률 {p * 100:.0f}%)")
+    return int(p >= 0.5)
+
+
 def grasp(arm, k, on_lift=None):
     """블럭 위에서 학습된 모델을 실행해 집음. 이미 블럭 위면 그 자세 그대로, 아니면 block과 같은 자세로 간 뒤 시작."""
     pc, cc = arm.cfg["policy"], arm.cfg["cube"]
@@ -257,6 +281,8 @@ def grasp(arm, k, on_lift=None):
             why = str(e)
         print(describe(arm.kin, arm.joints()))
         print(f"[정지] {why}" if why else f"들어 올렸어요. 그리퍼는 닫은 채예요 (그리퍼 {arm.state()[1]:.2f}, 0이면 완전히 닫힘). 열려면 open")
+        if not why:
+            arm.held = check_held(arm, cam, out)
         print(f"녹화: {out / 'grasp.mp4'}")
         return not why
     except policy.PolicyError as e:
@@ -436,10 +462,20 @@ def ready(arm, job, q, what):
     return out
 
 
+def rise(arm):
+    """홈으로 가기 전에 테이블에서 올림. 수직으로 못 올라가는 자리면 그대로 두고 홈까지의 경로 계획(충돌 검사)에 맡김."""
+    try:
+        off_table(arm)
+    except PlanError as e:
+        if arm.stop:
+            raise Stopped from e
+        print(f"[참고] {e}. 홈으로 바로 가는 경로를 찾아요")
+
+
 def demo_home(arm):
     """홈으로 (이미 홈이면 그대로). 실패한 자리가 테이블에 가까우면 먼저 올림."""
     if np.abs(arm.joints() - arm.r["home"]).max() > 0.1:
-        off_table(arm)
+        rise(arm)
         if arm.stop or not go(arm, None, None):
             raise Stopped                                           # 홈으로도 못 가면 (걸림 등) 더 움직이지 않음
 
@@ -486,10 +522,12 @@ def demo_first(arm, fails):
 
 
 def demo_next(arm, nxt):
-    """미리 계산한 다음 블럭 위로 가면서, 카메라로 방금 놓은 블럭과 다음 블럭을 확인. 반환: 블럭, 나머지 블럭."""
+    """미리 계산한 다음 블럭 위로 가면서, 카메라로 방금 놓은 블럭과 다음 블럭을 확인. 반환: 블럭, 나머지 블럭.
+
+    nxt의 prev = 방금 놓은 블럭 (실패한 뒤에는 None), job = 경로를 계산하는 작업 또는 이미 받은 경로."""
     c, rest, prev, q, job = nxt
     tilt = int(arm.cfg["cube"]["tilt_deg"])
-    route = ready(arm, job, q, "다음 블럭")
+    route = job if isinstance(job, tuple) else ready(arm, job, q, "다음 블럭")
     seen = arm.ahead.look(sim_scene(arm))
     go_above(arm, c, tilt, route, GRIP_OPEN)                         # 그릇 위에서 덜 벌린 그리퍼를 가는 길에 마저 벌림
     done(arm, arm.cube is not None, "블럭 위로 가지 못함")
@@ -499,7 +537,7 @@ def demo_next(arm, nxt):
     know_bowl(arm, out[1])
     now = outside_bowl(arm, out[0])
     new = [b for b in now if all(dist(b, o) > 0.04 for o in [c, *rest])]
-    if any(dist(b, prev) < 0.03 or dist(b, arm.bowl) < 0.13 for b in new):
+    if prev and any(dist(b, prev) < 0.03 or dist(b, arm.bowl) < 0.13 for b in new):
         raise Failed("바로 전 블럭이 그릇에 안 들어감", before=True)
     near = min(now, key=lambda b: dist(b, c), default=None)
     if near and 0.01 < dist(near, c) <= 0.04:                       # 그 사이에 조금 밀림
@@ -510,18 +548,57 @@ def demo_next(arm, nxt):
     return c, [b for b in rest if b is not c] + new                 # 팔에 가려 안 보이는 블럭도 남겨 둠
 
 
+def fresh_bowl(arm, job, q):
+    """--general: 그릇으로 가기 직전에 다시 찾은 위치로 가는 경로. 못 찾거나 갈 수 없으면 블럭을 쥔 채 홈으로 가서 될 때까지 다시 찾음."""
+    def again():
+        arm.ahead.settle()
+        with contextlib.redirect_stdout(io.StringIO()):
+            bowl = look(arm)[1]
+        return ahead.bowl_fresh(arm.planner, arm.cfg, arm.start(), arm.grip, bowl)
+
+    bowl, pose, route, why = ready(arm, job, q, "그릇") or again()
+    if why:
+        print(f"{why}. 블럭을 쥔 채 홈으로 가서 다시 찾아요", flush=True)
+        demo_home(arm)
+        said, last = None, None
+        while True:
+            if arm.state()[1] < arm.cfg["demo"]["empty"]:
+                raise Failed("그릇을 찾는 동안 블럭을 놓침")
+            bowl, pose, route, why = again()
+            if why:
+                last = None
+                if why != said:
+                    print(f"{why}. 그릇을 보이는 곳에 놓으면 이어서 해요 (Ctrl-C = 정지)", flush=True)
+                    said = why
+            elif last is not None and dist(bowl, last) < 0.005:     # 사람이 옮기는 중이 아님
+                if said:
+                    print(f"그릇을 찾았어요. {arm.cfg['demo']['delay_s']}초 뒤에 움직여요. 손을 빼세요", flush=True)
+                    time.sleep(arm.cfg["demo"]["delay_s"])
+                break
+            else:
+                last = bowl
+            time.sleep(0.5)
+    arm.planner.col.set_bowl(bowl.x, bowl.y)
+    arm.bowl, arm.bowl_q, arm.moved = bowl, pose, 0.0
+    bowl_saved(arm)
+    return route
+
+
 def demo_once(arm, fails, nxt):
     """블럭 하나를 집어 그릇에 넣음. 실패하면 Failed 또는 PlanError. 반환: 미리 계산해 둔 다음 블럭 또는 None."""
     c, rest = demo_next(arm, nxt) if nxt else demo_first(arm, fails)
     lift = {}
 
-    def on_lift(q):                                                 # 들어 올리는 동안: 저장한 그릇 위 자세까지의 경로를 계산
-        lift.update(q=q, job=arm.ahead.bowl(q, arm.bowl, arm.bowl_q))
+    def on_lift(q):                                                 # 들어 올리는 동안: 그릇 위까지의 경로를 계산 (--general은 그릇도 다시 찾음)
+        lift.update(q=q, job=arm.ahead.fresh(q, sim_scene(arm)) if arm.general else arm.ahead.bowl(q, arm.bowl, arm.bowl_q))
     done(arm, grasp(arm, 0, on_lift), "집는 동작이 끝나지 않음")
     if arm.state()[1] < arm.cfg["demo"]["empty"]:
         raise Failed("그리퍼가 끝까지 닫힘 (빈손)")
-    route = ready(arm, lift.get("job"), lift.get("q"), "그릇") or ahead.bowl_route(arm.planner, arm.start(), arm.grip, arm.bowl_q)
-    moved_note(arm)
+    if arm.general:
+        route = fresh_bowl(arm, lift.get("job"), lift.get("q"))
+    else:
+        route = ready(arm, lift.get("job"), lift.get("q"), "그릇") or ahead.bowl_route(arm.planner, arm.start(), arm.grip, arm.bowl_q)
+        moved_note(arm)
     nxt = None
     if rest:                                                        # 그릇으로 가는 동안: 다음 블럭 위로 가는 경로를 계산
         n, q = min(rest, key=lambda b: np.hypot(b.x, b.y)), route[1][-1][1][-1]
@@ -532,6 +609,31 @@ def demo_once(arm, fails, nxt):
         if any(dist(b, c) < 0.03 or dist(b, arm.bowl) < 0.13 for b in table_cubes(arm)):
             raise Failed("블럭이 그릇에 안 들어감")
     return nxt
+
+
+def retry_home(arm, fails):
+    """실패한 뒤 홈으로 가는 동안 다음에 집을 블럭을 찾고 경로를 계산. 반환: demo_next에 줄 것, 없으면 None (홈에서 다시 찾음)."""
+    home = np.array(arm.r["home"])
+    holding = arm.grip < 0.1 and arm.state()[1] >= arm.cfg["demo"]["empty"]
+    if holding or arm.bowl is None or np.abs(arm.joints() - home).max() <= 0.1:       # 쥔 블럭은 테이블 위의 것으로 잘못 보일 수 있음
+        demo_home(arm)
+        time.sleep(0.5)
+        return None
+    arm.ahead.settle()
+    rise(arm)
+    try:                                                            # 가는 길에 그리퍼를 엶
+        route, grip = arm.planner.plan(arm.start(), None, None, GRIP_OPEN), GRIP_OPEN
+    except PlanError:
+        route, grip = arm.planner.plan(arm.start(), None, None, arm.grip), None
+    job = arm.ahead.retry(home, GRIP_OPEN, sim_scene(arm), arm.bowl, arm.general, fails, int(arm.cfg["cube"]["tilt_deg"]))
+    if arm.stop or not follow(arm, None, *route, grip):
+        raise Stopped
+    out = ready(arm, job, home, "다음 블럭")
+    if out is None or abs(arm.grip - GRIP_OPEN) > 0.02:
+        return None
+    c, rest, bowl, path = out
+    know_bowl(arm, bowl)
+    return c, rest, None, home, path
 
 
 def demo(arm):
@@ -556,10 +658,9 @@ def demo(arm):
                     raise Stopped from e
                 if getattr(e, "before", False):
                     ok -= 1
-                nxt, bad, fails = None, bad + 1, fails + 1
-                print(f"[실패] {e}. 홈으로 갔다가 다시 해요", flush=True)
-                demo_home(arm)
-                time.sleep(0.5)
+                bad, fails = bad + 1, fails + 1
+                print(f"[실패] {e}. 홈으로 가면서 다음 블럭을 찾아요", flush=True)
+                nxt = retry_home(arm, fails)
     except (Stopped, KeyboardInterrupt):
         print(f"\n멈췄어요 (성공 {ok}, 실패 {bad}). 팔은 그 자리에 있어요")
     except PlanError as e:                                          # 그릇에 닿을 수 없거나 홈으로 가는 경로가 없음
@@ -611,12 +712,14 @@ def main():
     ap.add_argument("--release", action="store_true", help="실물의 토크 풀기")
     ap.add_argument("--dataset", nargs="?", const="~/air-real-dataset", metavar="폴더", help="리더암으로 시연을 모음 (기본 폴더: ~/air-real-dataset)")
     ap.add_argument("--demo", action="store_true", help="start를 입력하면 블럭을 집어 그릇에 넣기를 계속 반복")
+    ap.add_argument("--general", action="store_true", help="--demo와 같지만 그릇으로 갈 때마다 그릇 위치를 다시 찾음")
     ap.add_argument("--debug", action="store_true", help="모델이 예측할 때마다 표시하고 기다린 뒤 움직임 (config.yaml의 policy.debug_wait_s)")
     a = ap.parse_args()
     if a.sim and (a.watch or a.release):
         ap.error("--watch와 --release는 실물에서만 써요")
+    a.demo = a.demo or a.general
     if a.demo and a.dataset:
-        ap.error("--demo와 --dataset은 같이 쓸 수 없어요")
+        ap.error("--demo, --general과 --dataset은 같이 쓸 수 없어요")
     motors = leader = arm = None
     try:
         cfg = config.load()
@@ -626,6 +729,7 @@ def main():
             pc["timeout_s"] *= 1 + pc["wait_s"] * pc["hz"] / pc["n_action"]
         motors = SimMotors(cfg) if a.sim else OmxMotors(cfg["robot"]["port"])
         arm = Arm(cfg, motors)
+        arm.general = a.general
         arm.cfg, arm.cube, arm.act = cfg, None, None                    # 위에 가 있는 블럭, 불러온 모델
         if a.watch:
             watch(arm)

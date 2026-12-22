@@ -1,0 +1,8 @@
+{
+ "step": 100000,
+ "val_loss": 0.010086244903504848,
+ "val_acc": 100.0,
+ "missed": 0.0,
+ "false": 0.0,
+ "data": "air-held-dataset"
+}

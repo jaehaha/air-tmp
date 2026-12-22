@@ -15,7 +15,11 @@ details{margin-top:14px}table{border-collapse:collapse;font-variant-numeric:tabu
 <details><summary>검증 기록 표</summary><table id="table"></table></details></main>
 <script>
 const $=i=>document.getElementById(i),NS="http://www.w3.org/2000/svg",f=(v,d)=>v.toLocaleString("ko",{minimumFractionDigits:d,maximumFractionDigits:d});
-const CH=[{k:"l1",t:"학습 오차 (L1)",p:"학습 데이터에서 예측한 동작과 정답의 차이. 낮을수록 좋음 (로그 눈금)",log:1,d:3},
+const HELD=[{k:"loss",t:"학습 손실",p:"흔들고 어둡게 만든 학습 영상에서의 손실. 낮을수록 좋음 (로그 눈금)",log:1,d:3},
+{k:"vloss",t:"검증 손실",p:"학습에 안 쓴 시도에서의 손실. 다시 올라가면 과하게 외운 것 (로그 눈금)",log:1,d:4,dot:1},
+{k:"wrong",t:"검증에서 틀린 비율 (%)",p:"1 / 0을 잘못 말한 영상의 비율",d:2,dot:1},
+{k:"fals",t:"빈손을 쥠으로 본 비율 (%)",p:"빈손인데 1이라고 한 비율. 놓친 것을 모르고 지나가는 경우",d:2,dot:1}];
+let CH=[{k:"l1",t:"학습 오차 (L1)",p:"학습 데이터에서 예측한 동작과 정답의 차이. 낮을수록 좋음 (로그 눈금)",log:1,d:3},
 {k:"deg",t:"검증 오차: 관절 평균 (°)",p:"학습에 안 쓴 시연에서의 차이. 이것이 더 줄지 않으면 충분히 학습한 것",d:2,dot:1},
 {k:"loss",t:"총 손실",p:"학습 오차 + KL 항. 처음에 크게 떨어지는 것이 정상 (로그 눈금)",log:1,d:3},
 {k:"grip",t:"검증 오차: 그리퍼",p:"0 = 닫힘, 1 = 열림 기준의 차이",d:4,dot:1}];
@@ -24,10 +28,12 @@ function el(p,n,a,txt){const e=document.createElementNS(NS,n);for(const k in a)e
 function ticks(lo,hi,log){const o=[];if(log){for(let e=Math.floor(Math.log10(lo));e<=Math.log10(hi)+1;e++)for(const m of[1,2,5]){const v=m*10**e;if(v>=lo*.999&&v<=hi*1.001)o.push(v)}
  return o.length>6?o.filter(v=>/^1/.test(v.toExponential())):o}
  const r=(hi-lo)/4,b=10**Math.floor(Math.log10(r)),s=[1,2,5,10].map(m=>m*b).find(x=>x>=r);for(let v=0;v<=hi*1.0001;v+=s)if(v>=lo)o.push(+v.toPrecision(10));return o}
-for(const c of CH){const b=document.createElement("div");b.className="card";const h=document.createElement("h2"),p=document.createElement("p");h.textContent=c.t;p.textContent=c.p;c.svg=document.createElementNS(NS,"svg");c.svg.tabIndex=0;c.svg.setAttribute("role","img");c.svg.setAttribute("aria-label",c.t);b.append(h,p,c.svg);$("charts").append(b);
+let kind="act";
+function build(){$("charts").replaceChildren();for(const c of CH){const b=document.createElement("div");b.className="card";const h=document.createElement("h2"),p=document.createElement("p");h.textContent=c.t;p.textContent=c.p;c.svg=document.createElementNS(NS,"svg");c.svg.tabIndex=0;c.svg.setAttribute("role","img");c.svg.setAttribute("aria-label",c.t);b.append(h,p,c.svg);$("charts").append(b);
  const move=x=>{const a=D[c.k];if(!a||!a.length||!c.X)return;let i=0;a.forEach((q,j)=>{if(Math.abs(c.X(q[0])-x)<Math.abs(c.X(a[i][0])-x))i=j});c.hov=a[i][0];draw(c)};
  c.svg.onpointermove=e=>move(e.clientX-c.svg.getBoundingClientRect().left);c.svg.onpointerleave=c.svg.onblur=()=>{c.hov=null;draw(c)};
- c.svg.onkeydown=e=>{const a=D[c.k]||[],d={ArrowLeft:-1,ArrowRight:1}[e.key];if(!d||!a.length)return;e.preventDefault();let i=a.findIndex(q=>q[0]===c.hov);i=i<0?a.length-1:Math.max(0,Math.min(a.length-1,i+d));c.hov=a[i][0];draw(c)}}
+ c.svg.onkeydown=e=>{const a=D[c.k]||[],d={ArrowLeft:-1,ArrowRight:1}[e.key];if(!d||!a.length)return;e.preventDefault();let i=a.findIndex(q=>q[0]===c.hov);i=i<0?a.length-1:Math.max(0,Math.min(a.length-1,i+d));c.hov=a[i][0];draw(c)}}}
+build();
 function draw(c){const s=c.svg,a=D[c.k]||[],W=s.clientWidth||480,H=240,L=52,R=60,T=12,B=30;s.replaceChildren();s.setAttribute("viewBox",`0 0 ${W} ${H}`);
  if(!a.length){el(s,"text",{x:W/2,y:H/2,"text-anchor":"middle"},"첫 기록을 기다리는 중");return}
  const v=a.map(q=>q[1]);let lo=c.log?Math.min(...v)/1.15:0,hi=Math.max(...v)*(c.log?1.15:1.12)||1;
@@ -44,12 +50,14 @@ function tile(k,v,n){const d=document.createElement("div");d.className="tile";fo
 async function load(){let r;try{r=await(await fetch("/data")).json()}catch{$("state").textContent="그래프 프로그램과 연결이 끊겼어요. 마지막으로 받은 기록이에요. 다시 보려면 ./watch.py를 실행하세요";$("state").className="bad";return}
  const by={},vb={};let meta={},end=false;for(const x of r.rows){if(x.steps){meta=x;end=false}else if(x.end)end=true;else if(x.val)vb[x.step]=x;else by[x.step]=x}
  const a=Object.values(by),V=Object.values(vb);steps=meta.steps||1;D={l1:a.map(x=>[x.step,x.l1]),loss:a.map(x=>[x.step,x.loss]),deg:V.map(x=>[x.step,x.val[1]]),grip:V.map(x=>[x.step,x.val[2]])};
+ if(meta.kind==="held"){if(kind!=="held"){kind="held";CH=HELD;build()}Object.assign(D,{vloss:V.map(x=>[x.step,Math.max(x.val[0],1e-6)]),wrong:V.map(x=>[x.step,100-x.val[1]]),fals:V.map(x=>[x.step,x.val[3]])})}
  $("name").textContent="학습: "+r.name;const z=a.at(-1),n=z?z.step:0,p=Math.min(100,n/steps*100),stop=!end&&r.age>180;
  $("bar").style.width=p+"%";$("state").className=stop?"bad":"";$("state").textContent=end?"학습이 끝났어요":stop?`${Math.round(r.age/60)}분째 새 기록이 없어요. 학습이 멈췄는지 확인하세요`:z?"학습 중":"준비 중 (데이터를 읽고 있어요)";
  document.title=`${p.toFixed(0)}% 학습`;$("tiles").replaceChildren();tile("진행",f(n,0),`${f(steps,0)} 스텝 중 ${p.toFixed(1)}%`);
- if(z){tile("남은 시간",end?"끝":z.left<1?"1분 안쪽":Math.round(z.left)+"분",`1초에 ${f(z.rate,1)}스텝`);tile("학습 오차 (L1)",f(z.l1,3),"낮을수록 좋음")}
- if(V.length){const y=V.at(-1),b=V.reduce((m,x)=>x.val[0]<m.val[0]?x:m);tile("검증 오차",f(y.val[1],2)+"°",`관절 평균, ${f(y.step,0)}스텝`);tile("가장 좋은 모델",f(b.step,0)+"스텝",`관절 평균 ${f(b.val[1],2)}°`)}
- const t=$("table");t.replaceChildren();for(const row of[["스텝","정규화 오차","관절 (°)","그리퍼"],...V.map(x=>[f(x.step,0),f(x.val[0],4),f(x.val[1],2),f(x.val[2],4)]).reverse()]){const tr=t.insertRow();for(const x of row){const c=document.createElement(t.rows.length>1?"td":"th");c.textContent=x;tr.append(c)}}
+ if(z){tile("남은 시간",end?"끝":z.left<1?"1분 안쪽":Math.round(z.left)+"분",`1초에 ${f(z.rate,1)}스텝`);if(kind==="held")tile("학습 손실",f(z.loss,3),"낮을수록 좋음");else tile("학습 오차 (L1)",f(z.l1,3),"낮을수록 좋음")}
+ if(V.length&&kind==="held"){const y=V.at(-1),b=V.reduce((m,x)=>x.val[0]<m.val[0]?x:m);tile("검증 정확도",f(y.val[1],2)+"%",`${f(y.step,0)}스텝`);tile("검증 손실이 가장 작을 때",f(b.val[1],2)+"%",`${f(b.step,0)}스텝`)}
+ else if(V.length){const y=V.at(-1),b=V.reduce((m,x)=>x.val[0]<m.val[0]?x:m);tile("검증 오차",f(y.val[1],2)+"°",`관절 평균, ${f(y.step,0)}스텝`);tile("가장 좋은 모델",f(b.step,0)+"스텝",`관절 평균 ${f(b.val[1],2)}°`)}
+ const t=$("table");t.replaceChildren();for(const row of kind==="held"?[["스텝","손실","정확도 (%)","쥔 것을 놓침 (%)","빈손을 쥠으로 (%)"],...V.map(x=>[f(x.step,0),f(x.val[0],4),...x.val.slice(1).map(v=>f(v,2))]).reverse()]:[["스텝","정규화 오차","관절 (°)","그리퍼"],...V.map(x=>[f(x.step,0),f(x.val[0],4),f(x.val[1],2),f(x.val[2],4)]).reverse()]){const tr=t.insertRow();for(const x of row){const c=document.createElement(t.rows.length>1?"td":"th");c.textContent=x;tr.append(c)}}
  CH.forEach(draw)}
 load();setInterval(load,2000);onresize=()=>CH.forEach(draw);
 </script></html>

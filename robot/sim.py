@@ -75,10 +75,10 @@ def scene(s, size, bowl):
     look_at(s.body("link5").add_camera(name="wrist", pos=[0.045, 0, 0.072], fovy=85), [0.045, 0, 0.072], [0.13, 0, -0.005], [1, 0, 0])
 
 
-def props(s):
-    """실물에만 있던 것: 반투명 손가락 끝, 베이스의 ArUco 마커 (보이기만 하고 부딪히지 않음)."""
+def props(s, tips=True):
+    """실물에만 있던 것: 반투명 손가락 끝 (tips), 베이스의 ArUco 마커 (보이기만 하고 부딪히지 않음)."""
     look, box = dict(contype=0, conaffinity=0, mass=0), mujoco.mjtGeom.mjGEOM_BOX
-    for name, k in (("link6", 1), ("link7", -1)):
+    for name, k in (("link6", 1), ("link7", -1)) if tips else ():
         a = -k * np.deg2rad(24)
         s.body(name).add_geom(name=f"tip_{name}", type=mujoco.mjtGeom.mjGEOM_ELLIPSOID, size=[0.018, 0.0065, 0.0125], pos=[0.052, -0.002 * k, 0],
                               quat=[np.cos(a / 2), 0, 0, np.sin(a / 2)], rgba=[0.85, 0.88, 0.9, 0.6], **look)
