@@ -141,10 +141,10 @@ class WristCamera:
 class Grasp:
     """arm.servo에 넘기는 제어기: 모델 -> 다 닫으면 닫은 채로 정해진 동작으로 들어 올림 (쥐었는지는 판단하지 않음)."""
 
-    def __init__(self, act, cam, arm, pc, log=None):
+    def __init__(self, act, cam, arm, pc, log=None, on_lift=None):
         self.act, self.cam, self.arm, self.pc, self.log = act, cam, arm, pc, log
         self.plan, self.i, self.n_closed, self.script, self.k = [], 0, 0, None, 0
-        self.prev = None
+        self.prev, self.on_lift = None, on_lift                      # on_lift(끝 관절) = 들어 올리기 시작할 때 부름
         self.sub = max(1, round(arm.mo["hz"] / pc["hz"]))              # 모델 한 스텝을 모터 명령 몇 번에 나눠 보낼지
         self.j, self.a0, self.a1 = self.sub, None, None                 # 지금 나눠 보내는 스텝: 몇 번째, 시작, 끝
 
@@ -172,6 +172,8 @@ class Grasp:
         if self.script is None and self.n_closed >= self.pc["closed_steps"] and still:
             print(f"  다 닫았어요. 들어 올림 (그리퍼 {grip:.2f})", flush=True)
             path = self._rise(self.arm.start(), self.pc["lift"])
+            if self.on_lift:
+                self.on_lift(path[-1])
             self.script = [(p, 0.0) for p in path] + [(path[-1], 0.0)] * (self.arm.mo["hz"] // 2)
         if self.log and self.k % 3 == 1:
             try:

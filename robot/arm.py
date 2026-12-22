@@ -75,7 +75,7 @@ class Arm:
     def run(self, segs, grip=None):
         """[(이름, 관절 경로)] 실행. 반환: 멈춘 이유 또는 None (정상 도착)."""
         grip = self.grip if grip is None else float(np.clip(grip, 0, 1))
-        dq, dg = self.mo["max_joint_vel"] * self.dt, self.mo["max_gripper_rate"] * self.dt
+        dq, dg, up = (self.mo[k] * self.dt for k in ("max_joint_vel", "max_gripper_rate", "grip_open_rate"))
         last, bad, self.stop, self._t = self.start(), 0, False, None
         lo, hi = np.minimum(self.kin.lo, last), np.maximum(self.kin.hi, last)      # 접힌 자세에서 시작하는 경우
         old = signal.signal(signal.SIGINT, lambda *_: setattr(self, "stop", True))
@@ -89,7 +89,7 @@ class Arm:
                     if (q < lo - 0.01).any() or (q > hi + 0.01).any():
                         return self.halt("관절 한계를 넘는 명령")
                     last = last + np.clip(q - last, -dq, dq)
-                    self.grip += float(np.clip(grip - self.grip, -dg, dg))
+                    self.grip += float(np.clip(grip - self.grip, -dg, up))
                     self._send(last, self.grip)
                     self._pace()
                     bad = bad + 1 if np.abs(last - self.joints()).max() > self.mo["track_err"] else 0

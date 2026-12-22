@@ -13,6 +13,7 @@ overview 카메라로 큐브를 찾아 OMX 로봇 팔을 그 위로 옮기는 �
 | `./collect.py ~/air-final-dataset -n 500` | 시뮬 집기 시연을 모아 LeRobot 데이터셋으로 저장 | 필요 없음 |
 | `./train.py ~/air-final-dataset --out models/grasp_wrist` | grasp 모델 학습 (실시간 그래프: http://127.0.0.1:8766) | 필요 없음 |
 | `./evaluate.py models/grasp_w2` | 시뮬에서 집기 성공률 측정 | 필요 없음 |
+| `./reach.py` | 전역 카메라 화면에 블럭을 놓아도 되는 곳(초록)과 IK가 안 풀리는 곳(빨강)을 표시 (`out/reach.png`) | 필요 없음 (전역 카메라만) |
 | `./goto.py --demo` | `start`를 입력하면 블럭 집기 -> 그릇에 넣기를 계속 반복. 실패하면 홈으로 갔다가 다시 | 필요 |
 | `./goto.py --dataset` | 실물 시연 모으기: 블럭 위까지 자동, 집기는 리더암으로 조종하며 녹화 (`~/air-real-dataset`) | 필요 (리더암도) |
 | `./record.py ~/air-real-dataset --to ~/air-real-lerobot` | 찍은 시연을 LeRobot 데이터셋으로 변환 | 필요 없음 |

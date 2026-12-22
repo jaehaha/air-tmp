@@ -66,6 +66,7 @@ motion:
   line_speed: 0.05               # 수직 이동 속도 [m/s]
   max_joint_vel: 1.5             # 안전 한계: 이보다 빠른 명령은 잘라냄 [rad/s]
   max_gripper_rate: 4.0          # 그리퍼(0..1) 초당 변화 한계
+  grip_open_rate: 2.0            # 그리퍼를 벌릴 때의 속도 (open, demo에서 놓을 때). 작을수록 천천히 벌림
   track_err: 0.2                 # 명령과 실제 관절이 이만큼 [rad] 벌어진 채 이어지면 정지
   max_tilt_deg: 45               # 수직으로 안 닿으면 그리퍼를 바깥쪽으로 이만큼까지 기울임 (0 = 항상 수직)
   transit_z: [0.12, 0.10, 0.085] # 옆으로 이동할 때 TCP 높이 후보
