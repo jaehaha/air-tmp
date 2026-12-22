@@ -166,18 +166,19 @@ def load_model(arm):
 
 
 def grasp(arm, k, confirm):
-    """블럭 위에서 학습된 모델을 실행해 집음."""
+    """블럭 위에서 학습된 모델을 실행해 집음. 이미 블럭 위면 그 자세 그대로, 아니면 block과 같은 자세로 간 뒤 시작."""
     pc, cc = arm.cfg["policy"], arm.cfg["cube"]
-    above = arm.cube and np.linalg.norm(arm.tcp() - [arm.cube.x, arm.cube.y, cc["size"] + cc["above"]]) < 0.015
-    if k or not above or abs(arm.kin.tilt(arm.start())) > np.deg2rad(3):          # 모델은 수직 자세만 학습했음
-        go_above(arm, find_block(arm, k or 1) if k or not above else arm.cube, confirm, 0)
+    near = arm.cube and np.linalg.norm(arm.tcp() - [arm.cube.x, arm.cube.y, cc["size"] + cc["above"]]) < 0.04       # 처짐까지 허용
+    if k or not near:
+        go_above(arm, find_block(arm, k or 1), confirm, int(cc["tilt_deg"]))
         if arm.cube is None:
             return
     c = arm.cube
-    r = np.hypot(c.x, c.y)
-    if not pc["radius"][0] <= r <= pc["radius"][1] or abs(arm.kin.tilt(arm.start())) > np.deg2rad(3):
-        raise PlanError(f"블럭이 베이스에서 {r * 100:.1f} cm에 있어요. 모델은 {pc['radius'][0] * 100:.1f}~{pc['radius'][1] * 100:.1f} cm에서 "
-                        "그리퍼를 수직으로 한 자세만 학습했어요. 블럭을 옮기세요")
+    r, tilt = np.hypot(c.x, c.y), np.rad2deg(arm.kin.tilt(arm.start()))
+    if not pc["radius"][0] <= r <= pc["radius"][1]:
+        print(f"[주의] 블럭 거리 {r * 100:.1f} cm는 모델이 학습한 범위({pc['radius'][0] * 100:.1f}~{pc['radius'][1] * 100:.1f} cm) 밖이에요")
+    if abs(tilt) > 10:
+        print(f"[주의] 그리퍼가 {tilt:.0f}° 기울어 있어요. 모델은 수직에서 시작하는 것만 학습했어요")
     if abs(arm.grip - GRIP_OPEN) > 0.02:
         set_grip(arm, GRIP_OPEN)
     cams = log = None
